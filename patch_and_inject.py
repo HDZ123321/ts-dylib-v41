@@ -64,9 +64,21 @@ ORIG_INSNS = {
     0x5D76490: [0x1A9F07E0],
     0x38A44D0: [0xD10143FF, 0xA9034FF4, 0xA9047BFD],
     0x38A440C: [0xD10143FF, 0xA9034FF4, 0xA9047BFD],
+    # v4.1 Deep Anti-Ban Shield original opcodes
+    0x3269E2C: [0xD0025008, 0x911CE108],
+    0x3269078: [0xA9BF7BFD, 0x910003FD],
+    0x32696C0: [0xA9BF7BFD, 0x910003FD],
+    0x326970C: [0xD0025008, 0x39552900],
+    0x0385C98: [0xA9BE4FF4, 0xA9017BFD],
+    0x0385CDC: [0xA9BE4FF4, 0xA9017BFD],
+    0x326C30C: [0xD101C3FF],
+    0x326E1B4: [0xD10583FF],
+    0x5711314: [0xD10503FF],
+    0x57116BC: [0xD10703FF],
+    0x5711980: [0xA9BA6FFC],
 }
 
-# Always-on sideload/resign compatibility layer
+# Always-on sideload/resign compatibility + deep Anti-Ban Shield (20 verified ARM64 sites)
 RESIGN_COMPAT_PATCHES = [
     ("IsPiratedCheck -> return 0",        0x34D4D1C, [0xD10203FF, 0x6D0223E9], [0x52800000, 0xD65F03C0]),
     ("IsJailbrokenOrPirated -> return 0", 0x34D4CF0, [0xA9BE4FF4, 0xA9017BFD], [0x52800000, 0xD65F03C0]),
@@ -77,6 +89,18 @@ RESIGN_COMPAT_PATCHES = [
     ("CryptIdCheck2 -> w0=1",             0x5D76490, [0x1A9F07E0],             [0x52800020]),
     ("GetSharedKeychainGroupID -> ''",    0x38A44D0, [0xD10143FF, 0xA9034FF4, 0xA9047BFD], [0xA9007D1F, 0xF900091F, 0xD65F03C0]),
     ("GetLocalKeychainGroupID  -> ''",    0x38A440C, [0xD10143FF, 0xA9034FF4, 0xA9047BFD], [0xA9007D1F, 0xF900091F, 0xD65F03C0]),
+    # Deep Anti-Ban Shield (11 sites)
+    ("IsAntiCheatEnabled -> return 0",    0x3269E2C, [0xD0025008, 0x911CE108], [0x52800000, 0xD65F03C0]),
+    ("IsCheater -> return 0",             0x3269078, [0xA9BF7BFD, 0x910003FD], [0x52800000, 0xD65F03C0]),
+    ("IsHardCheater -> return 0",         0x32696C0, [0xA9BF7BFD, 0x910003FD], [0x52800000, 0xD65F03C0]),
+    ("IsLocalCheaterFlag -> return 0",    0x326970C, [0xD0025008, 0x39552900], [0x52800000, 0xD65F03C0]),
+    ("IsServerCheaterType2 -> return 0",  0x0385C98, [0xA9BE4FF4, 0xA9017BFD], [0x52800000, 0xD65F03C0]),
+    ("IsServerCheaterType1 -> return 0",  0x0385CDC, [0xA9BE4FF4, 0xA9017BFD], [0x52800000, 0xD65F03C0]),
+    ("VerifyCashGHash -> ret",            0x326C30C, [0xD101C3FF],             [0xD65F03C0]),
+    ("AntiCheatLogService::Log -> ret",   0x326E1B4, [0xD10583FF],             [0xD65F03C0]),
+    ("ClientAntiCheat::Send0 -> ret",     0x5711314, [0xD10503FF],             [0xD65F03C0]),
+    ("ClientAntiCheat::Send1 -> ret",     0x57116BC, [0xD10703FF],             [0xD65F03C0]),
+    ("ClientAntiCheat::Send2 -> ret",     0x5711980, [0xA9BA6FFC],             [0xD65F03C0]),
 ]
 
 CURRENCY_PATCHES = [
