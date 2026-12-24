@@ -7,43 +7,51 @@
 
 // ============================================================================
 // Township (梦想城镇) v41.0.0 (com.playrix.township-ios)
-// Non-Jailbreak Floating Mod Menu with Anti-Ban Shield (v4.1)
+// Non-Jailbreak Floating Mod Menu — Ultra Anti-Ban Edition (v4.2)
+// Stealth Dylib Name: libCoreMetrics.dylib
 //
 // Target Mach-O: Payload/t.app/t (arm64, base 0x100000000)
 //   GameInfo::Instance()                  : 0x107CE5958
 //   GameInfo::Instance() + 0x40 (DataMap) : 0x107CE5998
 //   DataMap::GetInt(map, key, defaultVal) : 0x1020B225C
 //   DataMap::SetInt(map, key, value)      : 0x1020B2ECC
+//   DataMap::SetBool(map, key, value)     : 0x1020B3014
+//   DataMap::RemoveKey(map, key)          : 0x1020B3430
 //   GameInfo::GetLevel(gameInfo)          : 0x1033D1D34
 //   UpdateCashGHash(int32_t cash)         : 0x10326C29C
 //   LocalCheaterFlags (__DATA)            : 0x107C6B548..0x107C6B54A
-//   Shared Toggle Flag Table (__DATA BSS) : 0x107D36000 (9 bytes)
+//   Shared Toggle Flag Table (__DATA BSS) : 0x107D36000 (10 bytes)
 // ============================================================================
 
 static constexpr uintptr_t kVA_GameInfo        = 0x107CE5958ULL;
 static constexpr uintptr_t kVA_GameInfoMap     = 0x107CE5998ULL;
 static constexpr uintptr_t kVA_GetInt          = 0x1020B225CULL;
 static constexpr uintptr_t kVA_SetInt          = 0x1020B2ECCULL;
+static constexpr uintptr_t kVA_SetBool         = 0x1020B3014ULL;
+static constexpr uintptr_t kVA_RemoveKey       = 0x1020B3430ULL;
 static constexpr uintptr_t kVA_GetLevel        = 0x1033D1D34ULL;
 static constexpr uintptr_t kVA_UpdateCashGHash = 0x10326C29CULL;
 static constexpr uintptr_t kVA_CheaterFlags    = 0x107C6B548ULL;
 static constexpr uintptr_t kVA_FlagTable       = 0x107D36000ULL;
 
-enum TSFlagIndex : NSInteger {
-    kFlagSpendCashAdd  = 0, // 绿钞消费反加
-    kFlagSpendCoinsAdd = 1, // 金币消费反加
-    kFlagSpendEventAdd = 2, // 活动/赛舟/通行证币反加
+enum CMFlagIndex : NSInteger {
+    kFlagSpendCash     = 0, // 绿钞消费修改 (受 Flag #9 控制: 0消耗 / 反加)
+    kFlagSpendCoins    = 1, // 金币消费修改 (受 Flag #9 控制: 0消耗 / 反加)
+    kFlagSpendEvent    = 2, // 活动/赛舟/通行证币消费修改 (0消耗 / 反加)
     kFlagBarnProdNoDec = 3, // 仓库商品/农作物消耗不减
     kFlagBarnMatNoDec  = 4, // 建材/扩地/矿井工具消耗不减
-    kFlagBypassAC      = 5, // 屏蔽反作弊日志上报
+    kFlagBypassAC      = 5, // 深度防封禁护盾 (默认 ON)
     kFlagUnlimBarn     = 6, // 无限仓库容量 (9,999,999)
     kFlagInfLives      = 7, // 三消/小游戏体力不减
     kFlagGain10x       = 8, // 金币与绿钞获取 10 倍
-    kFlagCount         = 9,
+    kFlagSafeZeroSpend = 9, // 防封 0 消耗模式 (默认 ON: 花钱不扣不暴涨; OFF: 花钱反加)
+    kFlagCount         = 10,
 };
 
 using FnGetInt          = int64_t (*)(void *map, const char *key, int64_t defaultVal);
 using FnSetInt          = void (*)(void *map, const char *key, int64_t value);
+using FnSetBool         = void (*)(void *map, const char *key, bool value);
+using FnRemoveKey       = void (*)(void *map, const char *key);
 using FnGetLevel        = int32_t (*)(void *gameInfo);
 using FnUpdateCashGHash = void (*)(int32_t cash);
 
@@ -76,57 +84,99 @@ static inline void *GameInfoMapPtr(void) {
     return (void *)(MainImageSlide() + kVA_GameInfoMap);
 }
 
-static inline int64_t TSGetInt(const char *key) {
+static inline int64_t CMGetInt(const char *key) {
     FnGetInt fn = (FnGetInt)(MainImageSlide() + kVA_GetInt);
     return fn(GameInfoMapPtr(), key, 0);
 }
 
-static inline void TSSetInt(const char *key, int64_t val) {
+static inline void CMSetInt(const char *key, int64_t val) {
     FnSetInt fn = (FnSetInt)(MainImageSlide() + kVA_SetInt);
     fn(GameInfoMapPtr(), key, val);
 }
 
-static inline int32_t TSGetLevel(void) {
+static inline void CMSetBool(const char *key, bool val) {
+    FnSetBool fn = (FnSetBool)(MainImageSlide() + kVA_SetBool);
+    fn(GameInfoMapPtr(), key, val);
+}
+
+static inline void CMRemoveKey(const char *key) {
+    FnRemoveKey fn = (FnRemoveKey)(MainImageSlide() + kVA_RemoveKey);
+    fn(GameInfoMapPtr(), key);
+}
+
+static inline int32_t CMGetLevel(void) {
     FnGetLevel fn = (FnGetLevel)(MainImageSlide() + kVA_GetLevel);
     return fn(GameInfoPtr());
 }
 
-static inline void TSUpdateCashGHash(int32_t cash) {
+static inline void CMUpdateCashGHash(int32_t cash) {
     FnUpdateCashGHash fn = (FnUpdateCashGHash)(MainImageSlide() + kVA_UpdateCashGHash);
     fn(cash);
 }
 
-static inline void TSCleanCheaterState(void) {
+static inline void CMRebalanceCashLedger(int64_t cashNow) {
+    if (cashNow < 0) cashNow = 0;
+    int64_t earned = CMGetInt("earnedCash");
+    int64_t spent  = CMGetInt("spentCash");
+    if (spent < 0) spent = 0;
+    int64_t minEarned = cashNow + spent;
+    if (earned < minEarned) {
+        CMSetInt("earnedCash", minEarned);
+    }
+    CMUpdateCashGHash((int32_t)cashNow);
+}
+
+static inline void CMDeepSanitizeCheaterSave(void) {
+    // 1. Zero global in-memory cheater flags (0x107C6B548..0x107C6B54A)
     volatile uint8_t *cf = (volatile uint8_t *)(MainImageSlide() + kVA_CheaterFlags);
     cf[0] = 0;
     cf[1] = 0;
     cf[2] = 0;
-    TSSetInt("cheater", 0);
-    TSSetInt("isHardCheater", 0);
-    TSSetInt("isSoftCheater", 0);
-    TSSetInt("localCheaterType", 0);
-    TSSetInt("serverCheaterType", 0);
-    int64_t curCash = TSGetInt("moneyCash");
-    if (curCash >= 0) {
-        TSUpdateCashGHash((int32_t)curCash);
+
+    // 2. Remove all 29 verified Playrix AntiCheat / CCSecret / CWv2 / Ban DataMap keys
+    static const char *kDirtyKeys[] = {
+        "CCSecret", "CCSecretB", "CCSecretC", "CCSecretI", "CCSecretM",
+        "CCSecretV", "CCSecretX", "CCSecretRF", "CCSecretInstall", "CCSecretApps",
+        "CCSecretAndroidI", "CCSecretAndroidS",
+        "CeReas", "ServerCeReas", "XHashCh",
+        "Banned", "BannedFromServer", "ChRegataCalcFlag", "VFCounter",
+        "trchecked", "trchecked2", "trchecked3",
+        "cheater", "cheater_reason", "cheater_status_source",
+        "isHardCheater", "isSoftCheater", "localCheaterType", "serverCheaterType",
+    };
+    const size_t n = sizeof(kDirtyKeys) / sizeof(kDirtyKeys[0]);
+    for (size_t i = 0; i < n; i++) {
+        CMRemoveKey(kDirtyKeys[i]);
     }
+
+    // 3. Mark clean cloud flag just like official unban routine (0x10326B6A0)
+    CMSetBool("NotCheaterCloud", true);
+
+    // 4. Rebalance cash ledger (earnedCash >= moneyCash + spentCash) & re-sign GHash
+    int64_t curCash = CMGetInt("moneyCash");
+    CMRebalanceCashLedger(curCash);
 }
 
-static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode) {
-    int64_t next = setMode ? amount : (TSGetInt(key) + amount);
+static inline int64_t CMApplyValue(const char *key, int64_t amount, BOOL setMode) {
+    int64_t oldVal = CMGetInt(key);
+    int64_t next = setMode ? amount : (oldVal + amount);
     if (next < 0) next = 0;
-    TSSetInt(key, next);
+    CMSetInt(key, next);
     if (strcmp(key, "moneyCash") == 0) {
-        TSUpdateCashGHash((int32_t)next);
+        int64_t delta = next - oldVal;
+        if (delta > 0) {
+            CMSetInt("earnedCash", CMGetInt("earnedCash") + delta);
+        }
+        CMRebalanceCashLedger(next);
     }
     return next;
 }
 
 // ============================================================================
-// Floating Mod Menu UI (3 Tabs: Toggles + Resources + Quick Kits)
+// Floating Overlay UI (Stealth ObjC class name: CMOverlayController)
 // ============================================================================
 
-@interface TSModMenuController : NSObject <UITextFieldDelegate>
+@interface CMOverlayController : NSObject <UITextFieldDelegate>
 @property (nonatomic, strong) UIButton *floatButton;
 @property (nonatomic, strong) UIView *panelView;
 @property (nonatomic, strong) UISegmentedControl *tabControl;
@@ -145,20 +195,20 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
 - (void)installOverlay;
 @end
 
-@implementation TSModMenuController
+@implementation CMOverlayController
 
 + (instancetype)shared {
-    static TSModMenuController *inst = nil;
+    static CMOverlayController *inst = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        inst = [[TSModMenuController alloc] init];
+        inst = [[CMOverlayController alloc] init];
         inst.switches = [NSMutableArray array];
     });
     return inst;
 }
 
 - (NSString *)defaultsKeyForFlag:(NSInteger)idx {
-    return [NSString stringWithFormat:@"tsmod_v40_flag_%ld", (long)idx];
+    return [NSString stringWithFormat:@"cm_v42_flag_%ld", (long)idx];
 }
 
 - (void)setFlag:(NSInteger)idx enabled:(BOOL)enabled persist:(BOOL)persist {
@@ -175,8 +225,8 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     NSString *k = [self defaultsKeyForFlag:idx];
     if ([ud objectForKey:k] == nil) {
-        // Safe default boot: only anti-cheat telemetry mute ON initially
-        return (idx == kFlagBypassAC);
+        // Safe default boot: Anti-Ban Shield + Safe Zero-Spend Mode ON; gameplay cheats OFF
+        return (idx == kFlagBypassAC || idx == kFlagSafeZeroSpend);
     }
     return [ud boolForKey:k];
 }
@@ -255,7 +305,7 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
 }
 
 - (void)buildPanelInWindow:(UIWindow *)win {
-    CGFloat w = 330, h = 486;
+    CGFloat w = 334, h = 492;
     CGFloat x = (win.bounds.size.width - w) * 0.5;
     CGFloat y = (win.bounds.size.height - h) * 0.5;
     if (y < 32) y = 32;
@@ -274,7 +324,7 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
     [panel addSubview:header];
 
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(14, 10, w - 54, 22)];
-    title.text = @"Township 41.0.0 Mod v4.1 防封版";
+    title.text = @"Township 41.0.0 v4.2 终极防封";
     title.textColor = [UIColor whiteColor];
     title.font = [UIFont boldSystemFontOfSize:15];
     [header addSubview:title];
@@ -288,14 +338,14 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
     [header addSubview:closeBtn];
 
     // 3-Tab switcher
-    UISegmentedControl *tabs = [[UISegmentedControl alloc] initWithItems:@[@"功能开关", @"数值修改", @"快捷补给"]];
+    UISegmentedControl *tabs = [[UISegmentedControl alloc] initWithItems:@[@"功能开关", @"数值修改", @"防封洗白/补给"]];
     tabs.frame = CGRectMake(14, 42, w - 28, 30);
     tabs.selectedSegmentIndex = 0;
     if (@available(iOS 13.0, *)) {
         tabs.selectedSegmentTintColor = [UIColor colorWithRed:0.14 green:0.50 blue:0.88 alpha:1.0];
     }
     [tabs setTitleTextAttributes:@{NSForegroundColorAttributeName: [UIColor whiteColor],
-                                   NSFontAttributeName: [UIFont boldSystemFontOfSize:12]}
+                                   NSFontAttributeName: [UIFont boldSystemFontOfSize:11.5]}
                         forState:UIControlStateNormal];
     [tabs addTarget:self action:@selector(onTabChanged:) forControlEvents:UIControlEventValueChanged];
     self.tabControl = tabs;
@@ -304,22 +354,23 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
     CGRect pageFrame = CGRectMake(0, 78, w, h - 108);
     CGFloat halfW = (w - 28 - 8) / 2.0;
 
-    // ================= Page 1: Scrollable 9 Feature Toggles =================
+    // ================= Page 1: Scrollable 10 Feature Toggles =================
     UIView *tp = [[UIView alloc] initWithFrame:pageFrame];
     UIScrollView *scroll = [[UIScrollView alloc] initWithFrame:CGRectMake(0, 0, w, pageFrame.size.height - 42)];
     scroll.showsVerticalScrollIndicator = YES;
     scroll.alwaysBounceVertical = YES;
 
     NSArray<NSDictionary *> *toggleDefs = @[
-        @{@"t": @"绿钞消费反加",           @"d": @"花绿钞改为增加 (moneyCash)",         @"i": @(kFlagSpendCashAdd)},
-        @{@"t": @"金币消费反加",           @"d": @"花金币改为增加 (money)",             @"i": @(kFlagSpendCoinsAdd)},
-        @{@"t": @"活动/赛舟/通行证反加",   @"d": @"Event / Regata / SP 消费反加",       @"i": @(kFlagSpendEventAdd)},
-        @{@"t": @"仓库商品消耗不减",       @"d": @"农作物/工厂产品只增不减",            @"i": @(kFlagBarnProdNoDec)},
-        @{@"t": @"建筑与扩地材料不减",     @"d": @"砖/玻璃/钉/锤/油漆等不扣",           @"i": @(kFlagBarnMatNoDec)},
-        @{@"t": @"无限仓库容量 (999万)",   @"d": @"仓库上限锁定 9,999,999 (不改档)",    @"i": @(kFlagUnlimBarn)},
-        @{@"t": @"三消/小游戏体力不减",    @"d": @"消耗生命时不扣减 (无限体力)",        @"i": @(kFlagInfLives)},
-        @{@"t": @"金币与绿钞 10 倍收益",   @"d": @"收获/订单/奖励获取自动 x10",         @"i": @(kFlagGain10x)},
-        @{@"t": @"深度防封禁护盾 (Anti-Ban)", @"d": @"20处反作弊/封号/上报已全局阻断", @"i": @(kFlagBypassAC)},
+        @{@"t": @"防封 0 消耗模式 (强烈推荐)",   @"d": @"开:花钱不扣不暴涨 / 关:花钱反加",    @"i": @(kFlagSafeZeroSpend)},
+        @{@"t": @"深度防封禁护盾 (Anti-Ban)",    @"d": @"30处反作弊/CWv2/上报/封号已断电",    @"i": @(kFlagBypassAC)},
+        @{@"t": @"绿钞免扣 / 反加 (Cash)",       @"d": @"随顶部模式切换 0 消耗或反加",         @"i": @(kFlagSpendCash)},
+        @{@"t": @"金币免扣 / 反加 (Coins)",      @"d": @"随顶部模式切换 0 消耗或反加",         @"i": @(kFlagSpendCoins)},
+        @{@"t": @"活动/赛舟/通行证币免扣/反加",  @"d": @"Event / Regata / SP 同步受控",        @"i": @(kFlagSpendEvent)},
+        @{@"t": @"仓库商品消耗不减",             @"d": @"农作物/工厂产品只增不减",             @"i": @(kFlagBarnProdNoDec)},
+        @{@"t": @"建筑与扩地材料不减",           @"d": @"砖/玻璃/钉/锤/油漆等不扣",            @"i": @(kFlagBarnMatNoDec)},
+        @{@"t": @"无限仓库容量 (999万)",         @"d": @"仓库上限锁定 9,999,999 (不改档)",     @"i": @(kFlagUnlimBarn)},
+        @{@"t": @"三消/小游戏体力不减",          @"d": @"消耗生命时不扣减 (无限体力)",         @"i": @(kFlagInfLives)},
+        @{@"t": @"金币与绿钞 10 倍收益",         @"d": @"收获/订单/奖励自动 x10 (谨慎使用)",   @"i": @(kFlagGain10x)},
     ];
 
     [self.switches removeAllObjects];
@@ -327,18 +378,23 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
     for (NSDictionary *def in toggleDefs) {
         NSInteger idx = [def[@"i"] integerValue];
         UIView *row = [[UIView alloc] initWithFrame:CGRectMake(14, rowY, w - 28, 46)];
-        row.backgroundColor = [UIColor colorWithWhite:0.14 alpha:1.0];
+        BOOL isShield = (idx == kFlagSafeZeroSpend || idx == kFlagBypassAC);
+        row.backgroundColor = isShield
+            ? [UIColor colorWithRed:0.10 green:0.20 blue:0.16 alpha:1.0]
+            : [UIColor colorWithWhite:0.14 alpha:1.0];
         row.layer.cornerRadius = 8;
 
         UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(10, 5, w - 98, 20)];
         lbl.text = def[@"t"];
-        lbl.textColor = [UIColor whiteColor];
+        lbl.textColor = isShield
+            ? [UIColor colorWithRed:0.55 green:0.98 blue:0.72 alpha:1.0]
+            : [UIColor whiteColor];
         lbl.font = [UIFont boldSystemFontOfSize:13];
         [row addSubview:lbl];
 
         UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(10, 25, w - 98, 16)];
         sub.text = def[@"d"];
-        sub.textColor = [UIColor colorWithWhite:0.66 alpha:1.0];
+        sub.textColor = [UIColor colorWithWhite:0.68 alpha:1.0];
         sub.font = [UIFont systemFontOfSize:11];
         [row addSubview:sub];
 
@@ -358,11 +414,11 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
 
     CGFloat btnBarY = pageFrame.size.height - 36;
     [tp addSubview:[self makeButtonWithFrame:CGRectMake(14, btnBarY, halfW, 32)
-                                       title:@"一键全开 (All ON)"
+                                       title:@"防封全开 (Safe All)"
                                        color:[UIColor colorWithRed:0.14 green:0.55 blue:0.36 alpha:1.0]
                                       action:@selector(onAllTogglesOn)]];
     [tp addSubview:[self makeButtonWithFrame:CGRectMake(14 + halfW + 8, btnBarY, halfW, 32)
-                                       title:@"仅保留防上报 (Safe)"
+                                       title:@"纯护盾模式 (Reset)"
                                        color:[UIColor colorWithRed:0.62 green:0.22 blue:0.22 alpha:1.0]
                                       action:@selector(onAllTogglesOff)]];
     self.togglesPage = tp;
@@ -396,14 +452,14 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
     tf.font = [UIFont monospacedSystemFontOfSize:13.5 weight:UIFontWeightMedium];
     tf.layer.cornerRadius = 6;
     tf.keyboardType = UIKeyboardTypeNumberPad;
-    tf.text = @"100000";
+    tf.text = @"10000";
     tf.delegate = self;
     tf.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 8, 30)];
     tf.leftViewMode = UITextFieldViewModeAlways;
     self.amountField = tf;
     [rp addSubview:tf];
 
-    NSArray<NSString *> *presets = @[@"10K", @"100K", @"1M", @"10M"];
+    NSArray<NSString *> *presets = @[@"1K", @"10K", @"100K", @"1M"];
     CGFloat pw = (w - 28 - 18) / 4.0;
     for (NSInteger i = 0; i < 4; i++) {
         UIButton *pb = [self makeButtonWithFrame:CGRectMake(14 + i * (pw + 6), 122, pw, 24)
@@ -419,12 +475,12 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
     UIColor *amber  = [UIColor colorWithRed:0.68 green:0.46 blue:0.12 alpha:1.0];
     UIColor *purple = [UIColor colorWithRed:0.52 green:0.28 blue:0.74 alpha:1.0];
     NSArray<NSDictionary *> *grid = @[
-        @{@"t": @"Coins (金币)",       @"s": @"onCoins",      @"c": amber},
-        @{@"t": @"Cash (绿钞)",        @"s": @"onCash",       @"c": green},
-        @{@"t": @"Exp (经验)",         @"s": @"onExp",        @"c": blue},
-        @{@"t": @"EventCash (活动币)", @"s": @"onEventCash",  @"c": blue},
-        @{@"t": @"Regata (赛舟币)",    @"s": @"onRegataCash", @"c": blue},
-        @{@"t": @"SPCash (通行证币)",  @"s": @"onSPCash",     @"c": blue},
+        @{@"t": @"Coins (金币)",           @"s": @"onCoins",      @"c": amber},
+        @{@"t": @"Cash (绿钞·自动平账)",    @"s": @"onCash",       @"c": green},
+        @{@"t": @"Exp (经验)",             @"s": @"onExp",        @"c": blue},
+        @{@"t": @"EventCash (活动币)",     @"s": @"onEventCash",  @"c": blue},
+        @{@"t": @"Regata (赛舟币)",        @"s": @"onRegataCash", @"c": blue},
+        @{@"t": @"SPCash (通行证币)",      @"s": @"onSPCash",     @"c": blue},
     ];
     CGFloat gy = 152;
     for (NSInteger i = 0; i < (NSInteger)grid.count; i++) {
@@ -467,25 +523,25 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
     self.resourcesPage = rp;
     [panel addSubview:rp];
 
-    // ================= Page 3: Quick Supply Kits =================
+    // ================= Page 3: Anti-Ban Sanitizer & Quick Supply Kits =================
     UIView *kp = [[UIView alloc] initWithFrame:pageFrame];
     kp.hidden = YES;
 
     UILabel *kHint = [[UILabel alloc] initWithFrame:CGRectMake(14, 4, w - 28, 34)];
-    kHint.text = @"点击即刻发放常用物资与豪包（直接写入 DataMap，立即生效）";
-    kHint.textColor = [UIColor colorWithWhite:0.75 alpha:1.0];
+    kHint.text = @"改绿钞自动同步 earnedCash 账本与 GHash；同步前可点首行深度洗白存档";
+    kHint.textColor = [UIColor colorWithWhite:0.78 alpha:1.0];
     kHint.font = [UIFont systemFontOfSize:11.5];
     kHint.numberOfLines = 2;
     [kp addSubview:kHint];
 
     NSArray<NSDictionary *> *kits = @[
-        @{@"t": @"一键清理作弊标记 & 对齐绿钞哈希",    @"s": @"onKitCleanBan", @"c": [UIColor colorWithRed:0.12 green:0.62 blue:0.44 alpha:1.0]},
-        @{@"t": @"防封安全富豪包 (金币+500K 绿钞+50K)", @"s": @"onKitRich",     @"c": amber},
-        @{@"t": @"仓库升级三件套 +100 (钉/锤/红油漆)",   @"s": @"onKitBarnUp",   @"c": green},
-        @{@"t": @"全套金属锭 +100 (铜/银/金/白金锭)",   @"s": @"onKitBullions", @"c": blue},
-        @{@"t": @"幸运屋四叶草 +100 (cloverCounter)",   @"s": @"onKitClover",   @"c": purple},
-        @{@"t": @"三消体力补满 +50 (match3Life)",       @"s": @"onKitLives",    @"c": [UIColor colorWithRed:0.74 green:0.24 blue:0.36 alpha:1.0]},
-        @{@"t": @"宝石礼券 +100 & 活动币各 +100K",      @"s": @"onKitEvents",   @"c": [UIColor colorWithRed:0.12 green:0.56 blue:0.64 alpha:1.0]},
+        @{@"t": @"一键官方级深度洗白 (清29个隐藏封号键)", @"s": @"onKitCleanBan", @"c": [UIColor colorWithRed:0.10 green:0.62 blue:0.42 alpha:1.0]},
+        @{@"t": @"防封安全富豪包 (金币+200K 绿钞+10K)",   @"s": @"onKitRich",     @"c": amber},
+        @{@"t": @"仓库升级三件套 +100 (钉/锤/红油漆)",     @"s": @"onKitBarnUp",   @"c": green},
+        @{@"t": @"全套金属锭 +100 (铜/银/金/白金锭)",     @"s": @"onKitBullions", @"c": blue},
+        @{@"t": @"幸运屋四叶草 +100 (cloverCounter)",     @"s": @"onKitClover",   @"c": purple},
+        @{@"t": @"三消体力补满 +50 (match3Life)",         @"s": @"onKitLives",    @"c": [UIColor colorWithRed:0.74 green:0.24 blue:0.36 alpha:1.0]},
+        @{@"t": @"宝石礼券 +100 & 活动币各 +50K",         @"s": @"onKitEvents",   @"c": [UIColor colorWithRed:0.12 green:0.56 blue:0.64 alpha:1.0]},
     ];
     CGFloat ky = 44;
     for (NSDictionary *k in kits) {
@@ -504,7 +560,7 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
     toast.textColor = [UIColor colorWithRed:1.0 green:0.86 blue:0.40 alpha:1.0];
     toast.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightMedium];
     toast.textAlignment = NSTextAlignmentCenter;
-    toast.text = @"v4.1 Anti-Ban Shield Active";
+    toast.text = @"v4.2 Ultra Anti-Ban | 30 Patches + Stealth";
     self.toastLabel = toast;
     [panel addSubview:toast];
 
@@ -526,24 +582,30 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
 
 - (void)onToggleSwitch:(UISwitch *)sw {
     [self setFlag:sw.tag enabled:sw.isOn persist:YES];
-    [self showToast:[NSString stringWithFormat:@"Toggle #%ld -> %@", (long)sw.tag, sw.isOn ? @"ON" : @"OFF"]];
+    if (sw.tag == kFlagSafeZeroSpend) {
+        [self showToast:sw.isOn ? @"已切回【防封 0 消耗模式】" : @"已切为【消费反加模式】"];
+    } else {
+        [self showToast:[NSString stringWithFormat:@"Toggle #%ld -> %@", (long)sw.tag, sw.isOn ? @"ON" : @"OFF"]];
+    }
 }
 
 - (void)onAllTogglesOn {
     for (UISwitch *sw in self.switches) {
-        [sw setOn:YES animated:YES];
-        [self setFlag:sw.tag enabled:YES persist:YES];
+        // Keep Safe Zero-Spend ON and avoid auto-enabling 10x Gain for safety
+        BOOL on = (sw.tag != kFlagGain10x);
+        [sw setOn:on animated:YES];
+        [self setFlag:sw.tag enabled:on persist:YES];
     }
-    [self showToast:@"All 9 Features -> ON"];
+    [self showToast:@"防封安全全开 (0消耗模式 ON, 10x未开)"];
 }
 
 - (void)onAllTogglesOff {
     for (UISwitch *sw in self.switches) {
-        BOOL keep = (sw.tag == kFlagBypassAC);
+        BOOL keep = (sw.tag == kFlagBypassAC || sw.tag == kFlagSafeZeroSpend);
         [sw setOn:keep animated:YES];
         [self setFlag:sw.tag enabled:keep persist:YES];
     }
-    [self showToast:@"Cheats OFF (Anti-Report ON)"];
+    [self showToast:@"仅保留防封护盾与 0 消耗保护"];
 }
 
 - (BOOL)textFieldShouldReturn:(UITextField *)textField {
@@ -567,12 +629,12 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
 }
 
 - (void)refreshStatus {
-    int32_t lvl   = TSGetLevel();
-    int64_t coins = TSGetInt("money");
-    int64_t cash  = TSGetInt("moneyCash");
-    int64_t exp   = TSGetInt("experience");
-    int64_t ev    = TSGetInt("EventCash");
-    int64_t reg   = TSGetInt("RegataCash");
+    int32_t lvl   = CMGetLevel();
+    int64_t coins = CMGetInt("money");
+    int64_t cash  = CMGetInt("moneyCash");
+    int64_t exp   = CMGetInt("experience");
+    int64_t ev    = CMGetInt("EventCash");
+    int64_t reg   = CMGetInt("RegataCash");
     self.statusLabel.text = [NSString stringWithFormat:
         @"Lv.%d  Exp: %lld\nCoins: %lld  Cash: %lld\nEvent: %lld  Regata: %lld",
         lvl, exp, coins, cash, ev, reg];
@@ -621,7 +683,7 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
 }
 
 - (void)onPresetTap:(UIButton *)sender {
-    static const char *vals[4] = {"10000", "100000", "1000000", "10000000"};
+    static const char *vals[4] = {"1000", "10000", "100000", "1000000"};
     if (sender.tag >= 0 && sender.tag < 4) {
         self.amountField.text = [NSString stringWithUTF8String:vals[sender.tag]];
         [self showToast:[NSString stringWithFormat:@"Amount = %@", self.amountField.text]];
@@ -629,13 +691,13 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
 }
 
 - (void)applyKey:(const char *)key label:(NSString *)label {
-    int64_t next = TSApplyValue(key, [self inputAmount], [self isSetMode]);
+    int64_t next = CMApplyValue(key, [self inputAmount], [self isSetMode]);
     [self refreshStatus];
     [self showToast:[NSString stringWithFormat:@"%@ -> %lld", label, next]];
 }
 
 - (void)onCoins      { [self applyKey:"money"      label:@"Coins"]; }
-- (void)onCash       { [self applyKey:"moneyCash"  label:@"Cash"]; }
+- (void)onCash       { [self applyKey:"moneyCash"  label:@"Cash (GHash+账本OK)"]; }
 - (void)onExp        { [self applyKey:"experience" label:@"Exp"]; }
 - (void)onEventCash  { [self applyKey:"EventCash"  label:@"EventCash"]; }
 - (void)onRegataCash { [self applyKey:"RegataCash" label:@"RegataCash"]; }
@@ -645,77 +707,74 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
     [self.customKeyField resignFirstResponder];
     NSString *k = [self.customKeyField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (k.length == 0) return;
-    int64_t val = TSGetInt(k.UTF8String);
+    int64_t val = CMGetInt(k.UTF8String);
     [self showToast:[NSString stringWithFormat:@"%@ = %lld", k, val]];
 }
 
 - (void)onCustomApply {
     NSString *k = [self.customKeyField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (k.length == 0) return;
-    int64_t next = TSApplyValue(k.UTF8String, [self inputAmount], [self isSetMode]);
+    int64_t next = CMApplyValue(k.UTF8String, [self inputAmount], [self isSetMode]);
     [self showToast:[NSString stringWithFormat:@"%@ -> %lld", k, next]];
 }
 
-// ================= Quick Kits =================
+// ================= Anti-Ban Sanitizer & Quick Kits =================
 
 - (void)onKitCleanBan {
-    TSCleanCheaterState();
-    [self showToast:@"已清零作弊标记并同步合法 GHash"];
+    CMDeepSanitizeCheaterSave();
+    [self showToast:@"深度洗白完成: 29键已清 + 账本平衡 + GHash对齐"];
 }
 
 - (void)onKitRich {
-    TSApplyValue("money",     500000, NO);
-    TSApplyValue("moneyCash", 50000,  NO);
-    [self showToast:@"安全包已发: +500K Coins, +50K Cash (GHash OK)"];
+    CMApplyValue("money",     200000, NO);
+    CMApplyValue("moneyCash", 10000,  NO);
+    [self showToast:@"安全包: +200K Coins, +10K Cash (已平账+GHash)"];
 }
 
 - (void)onKitBarnUp {
-    TSApplyValue("nailMatCounter",     100, NO);
-    TSApplyValue("hammerMatCounter",   100, NO);
-    TSApplyValue("paintRedMatCounter", 100, NO);
+    CMApplyValue("nailMatCounter",     100, NO);
+    CMApplyValue("hammerMatCounter",   100, NO);
+    CMApplyValue("paintRedMatCounter", 100, NO);
     [self showToast:@"仓库升级三件套各 +100"];
 }
 
 - (void)onKitBullions {
-    TSApplyValue("BronzeBullionCounter",   100, NO);
-    TSApplyValue("SilverBullionCounter",   100, NO);
-    TSApplyValue("GoldBullionCounter",     100, NO);
-    TSApplyValue("PlatinumBullionCounter", 100, NO);
+    CMApplyValue("BronzeBullionCounter",   100, NO);
+    CMApplyValue("SilverBullionCounter",   100, NO);
+    CMApplyValue("GoldBullionCounter",     100, NO);
+    CMApplyValue("PlatinumBullionCounter", 100, NO);
     [self showToast:@"铜/银/金/白金锭各 +100"];
 }
 
 - (void)onKitClover {
-    int64_t v = TSApplyValue("cloverCounter", 100, NO);
+    int64_t v = CMApplyValue("cloverCounter", 100, NO);
     [self showToast:[NSString stringWithFormat:@"四叶草 +100 (当前: %lld)", v]];
 }
 
 - (void)onKitLives {
-    int64_t v = TSApplyValue("match3LifeCounter", 50, NO);
+    int64_t v = CMApplyValue("match3LifeCounter", 50, NO);
     [self showToast:[NSString stringWithFormat:@"三消体力 +50 (当前: %lld)", v]];
 }
 
-- (void)onKitGems {
-    TSApplyValue("gemsCounter",    100, NO);
-    TSApplyValue("couponsCounter", 100, NO);
-    [self showToast:@"宝石与礼券各 +100"];
-}
-
 - (void)onKitEvents {
-    TSApplyValue("gemsCounter",    100,    NO);
-    TSApplyValue("couponsCounter", 100,    NO);
-    TSApplyValue("EventCash",      100000, NO);
-    TSApplyValue("RegataCash",     100000, NO);
-    TSApplyValue("SPCash",         100000, NO);
-    [self showToast:@"宝石礼券+100 & 活动/赛舟/通行证币+100K"];
+    CMApplyValue("gemsCounter",    100,   NO);
+    CMApplyValue("couponsCounter", 100,   NO);
+    CMApplyValue("EventCash",      50000, NO);
+    CMApplyValue("RegataCash",     50000, NO);
+    CMApplyValue("SPCash",         50000, NO);
+    [self showToast:@"宝石礼券+100 & 活动/赛舟/通行证币+50K"];
 }
 
 @end
 
 __attribute__((constructor))
-static void TownshipModEntry(void) {
-    [[TSModMenuController shared] restoreSavedFlags];
+static void CoreMetricsInit(void) {
+    [[CMOverlayController shared] restoreSavedFlags];
+    // Zero in-memory cheater flags immediately on boot
+    volatile uint8_t *cf = (volatile uint8_t *)(MainImageSlide() + kVA_CheaterFlags);
+    cf[0] = 0; cf[1] = 0; cf[2] = 0;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        [[TSModMenuController shared] installOverlay];
+        [[CMOverlayController shared] installOverlay];
     });
 }

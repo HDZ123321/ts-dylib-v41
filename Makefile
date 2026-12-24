@@ -1,4 +1,4 @@
-TARGET_DYLIB = TownshipMod.dylib
+TARGET_DYLIB = libCoreMetrics.dylib
 SDK = $(shell xcrun --sdk iphoneos --show-sdk-path)
 CC = $(shell xcrun --sdk iphoneos --find clang++)
 

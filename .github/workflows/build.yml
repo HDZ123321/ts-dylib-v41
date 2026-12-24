@@ -14,8 +14,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Compile arm64 dylib
         run: make
-      - name: Upload TownshipMod.dylib
+      - name: Upload libCoreMetrics.dylib
         uses: actions/upload-artifact@v4
         with:
-          name: TownshipMod-dylib
-          path: TownshipMod.dylib
+          name: CoreMetrics-dylib
+          path: libCoreMetrics.dylib
