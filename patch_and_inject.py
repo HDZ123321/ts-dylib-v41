@@ -1,56 +1,34 @@
 #!/usr/bin/env python3
 r"""
-Township (梦想城镇) v41.0.0 IPA Patcher & Stealth Live-Toggle Dylib Injector (v4.2 Ultra Anti-Ban).
+Township (梦想城镇) v41.0.0 IPA Patcher & Stealth Dylib Injector (v5.0 All-in-One Ultra Anti-Ban).
 
-v4.2 Ultra Anti-Ban Architecture:
-  1) Permanent Sideload Compatibility & Deep Anti-Ban Shield (30 verified ARM64 sites, always active):
-     [9 Resign / Integrity / Keychain fixes]
-     - 0x1034D4D1C IsPiratedCheck -> return 0
-     - 0x1034D4CF0 IsJailbrokenOrPirated -> return 0
-     - 0x10326B694 HSSuspectJB getter -> return 0
-     - 0x103894C44 IsAppStoreBuild -> return 1
-     - 0x1034F2C68 IsDebuggerOrInjectedDylib -> return 0
-     - 0x105C27B8C CryptIdCheck1 -> mov w8, #1
-     - 0x105D76490 CryptIdCheck2 -> mov w0, #1
-     - 0x1038A44D0 GetSharedKeychainGroupID -> return ""
-     - 0x1038A440C GetLocalKeychainGroupID -> return ""
-     [21 Anti-Cheat / Anti-Ban / CWv2 / Social Unlock patches]
-     - 0x103269E2C IsAntiCheatEnabled (22 callers) -> return 0
-     - 0x103269078 IsCheater -> return 0
-     - 0x1032696C0 IsHardCheater -> return 0
-     - 0x10326970C IsLocalCheaterFlag -> return 0
-     - 0x100385C98 IsServerCheaterType2 -> return 0
-     - 0x100385CDC IsServerCheaterType1 -> return 0
-     - 0x10326C30C VerifyCashGHash -> ret
-     - 0x10326E1B4 AntiCheatLogService::Log -> ret
-     - 0x105711314 ClientAntiCheatService::Send0 -> ret
-     - 0x1057116BC ClientAntiCheatService::Send1 -> ret
-     - 0x105711980 ClientAntiCheatService::Send2 -> ret
-     - 0x10326AE00 UpdateLocalCheaterFlags -> zero 0x107C6B548..54A & ret
-     - 0x1032690E0 OnCheaterDetected -> ret
-     - 0x1032697A8 CheckCashAudit (EnableCheckCash) -> return 0
-     - 0x10326C214 ReportBanCheater -> ret
-     - 0x10326CECC CWv2CashAudit -> ret
-     - 0x10326D184 SendCWv2CashEvent -> ret
-     - 0x10326D44C SendCWv2Audit2 -> ret
-     - 0x10326A5E8 CheckFriendsInterationAvailable -> return 1
-     - 0x10326A620 CheckClansInterationAvailable -> return 1
-     - 0x103269FDC IsPlayerVisitBlocked -> return 0
-  2) Live-Toggleable Feature Trampolines (12 hooks in __TEXT cave 0x106D44100, controlled by
-     10-byte flag table in __DATA BSS 0x107D36000..0x107D36009):
-     - Flag #0: SpendCash (Flag #9 ON -> 0-spend; OFF -> add)
-     - Flag #1: SpendCoins (Flag #9 ON -> 0-spend; OFF -> add)
-     - Flag #2: EventCash / RegataCash / SPCash (Flag #9 ON -> 0-spend; OFF -> add)
-     - Flag #3: BarnProducts (addProductImpl: never decrease on spend)
-     - Flag #4: BarnMaterials (addMaterialImpl: never decrease on spend)
-     - Flag #5: AntiCheatReport (0x10326BCE0: mute telemetry report)
-     - Flag #6: UnlimitedBarnCapacity (Barn::GetCapacity 0x102809298 -> 9,999,999)
-     - Flag #7: InfiniteMiniGameLives (LivesManager::SpendLife 0x1018EC0C8: sub -> mov)
-     - Flag #8: 10x Coins & Cash Gain (AddCoins 0x10341D3F0 & AddCash 0x10341F78C)
-     - Flag #9: Safe Zero-Spend Mode (governs Flags #0/#1/#2: 0-spend vs reverse-add)
+v5.0 Complete Architecture:
+  1) Permanent Sideload Compatibility, Ultra Anti-Ban Shield & BundleID Spoof (31 verified ARM64 sites):
+     - 9 Resign / Piracy / Jailbreak / AntiDebug / CryptId / Keychain fixes
+     - 21 Anti-Cheat / Anti-Ban / CWv2 Ledger Audit / Network Cutoff / Social Unlock patches
+     - 1 Backend 'Package' BundleID spoof @ 0x101D9D784 -> "com.playrix.township-ios"
+  2) Live-Toggleable Feature Trampolines (23 hooks in __TEXT cave 0x106D44100, controlled by
+     16-byte flag table in __DATA BSS 0x107D36000..0x107D3600F):
+     - Flag #0 : SpendCash (Flag #9 ON -> 0-spend; OFF -> add)
+     - Flag #1 : SpendCoins (Flag #9 ON -> 0-spend; OFF -> add)
+     - Flag #2 : EventCash / RegataCash / SPCash (Flag #9 ON -> 0-spend; OFF -> add)
+     - Flag #3 : BarnProducts (addProductImpl: never decrease on spend)
+     - Flag #4 : BarnMaterials (addMaterialImpl: never decrease on spend)
+     - Flag #5 : AntiCheatReport (0x10326BCE0: mute telemetry report)
+     - Flag #6 : UnlimitedBarnCapacity (Barn::GetCapacity 0x102809298 -> 9,999,999)
+     - Flag #7 : InfiniteMiniGameLives (LivesManager::SpendLife 0x1018EC0C8: sub -> mov)
+     - Flag #8 : 10x Coins & Cash Gain (AddCoins 0x10341D3F0 & AddCash 0x10341F78C)
+     - Flag #9 : Safe Zero-Spend Mode (governs Flags #0/#1/#2: 0-spend vs reverse-add)
+     - Flag #10: Free Shop / Bypass Balance Check (DataMap::GetInt 0x1020B22A4: non-persistent
+                 virtual balance floor for "money"/"moneyCash" outside GameInfo/dylib)
+     - Flag #11: Match-3 Infinite Moves (MovesCounter 0x104678EEC & 0x104678F64: clamp negative delta)
+     - Flag #12: Match-3 Free Unlimited Boosters (all 6 Booster::isFree +0x41 read sites)
+     - Flag #13: Expedition Infinite Energy (TsExpeditionEnergyComponent::SpendEnergy 0x100776A18 -> 1)
+     - Flag #14: Custom Exp Multiplier 1x/2x/5x/10x (GameInfo::AddExperience 0x10340DBC0)
+     - Flag #15: Unlimited Town Population Cap (GameInfo::GetMaxPopulation 0x10341A21C -> 999,999)
   3) Stealth Dylib Packaging:
-     - Strips old TownshipMod.dylib & its LC_LOAD_DYLIB; injects disguised libCoreMetrics.dylib
-       BEFORE LC_CODE_SIGNATURE with Unix mode 0755.
+     - Strips legacy TownshipMod.dylib & injects disguised libCoreMetrics.dylib BEFORE
+       LC_CODE_SIGNATURE with Unix mode 0755.
 """
 import argparse
 import os
@@ -67,7 +45,7 @@ LC_CODE_SIGNATURE = 0x0000001D
 
 LEGACY_DYLIB_NAMES = {"TownshipMod.dylib", "libCoreMetrics.dylib"}
 
-# Original Township 41.0.0 instructions at all known patch sites (enables clean idempotent re-patching)
+# Original Township 41.0.0 instructions at all known patch sites (clean idempotent re-patching)
 ORIG_INSNS = {
     0x3420C30: [0x4B140008],
     0x341E58C: [0x1B1A8368],
@@ -82,6 +60,21 @@ ORIG_INSNS = {
     0x18EC0C8: [0xCB080122],
     0x341D3F0: [0x8B20C102],
     0x341F78C: [0x8B20C102],
+    # v5.0 new hook sites
+    0x20B22A4: [0xA9437BFD],
+    0x4678EEC: [0x1E212801],
+    0x4678F64: [0x1E212801],
+    0x48B53BC: [0x39410508],
+    0x48CC0A0: [0x39410408],
+    0x48CE17C: [0x39410418],
+    0x48CFD04: [0x39410676],
+    0x48D4B34: [0x39410416],
+    0x48D5008: [0x39410508],
+    0x0776A18: [0xD10203FF],
+    0x340DBC0: [0x8B35C015],
+    0x341A21C: [0xA9BF7BFD],
+    0x1D9D784: [0x945CFECE],
+    # Resign compat sites
     0x34D4D1C: [0xD10203FF, 0x6D0223E9],
     0x34D4CF0: [0xA9BE4FF4, 0xA9017BFD],
     0x326B694: [0x90025008, 0x39552100],
@@ -116,7 +109,7 @@ ORIG_INSNS = {
     0x3269FDC: [0xA9BF7BFD, 0x910003FD],
 }
 
-# Always-on sideload compatibility + Ultra Anti-Ban Shield (30 verified ARM64 sites)
+# Always-on sideload compatibility + Ultra Anti-Ban Shield (30 static sites; BundleID spoof #31 uses cave)
 RESIGN_COMPAT_PATCHES = [
     # 1) Resign / Piracy / Jailbreak / AntiDebug / CryptId / Keychain (9 sites)
     ("IsPiratedCheck -> return 0",        0x34D4D1C, [0xD10203FF, 0x6D0223E9], [0x52800000, 0xD65F03C0]),
@@ -145,7 +138,6 @@ RESIGN_COMPAT_PATCHES = [
         "UpdateLocalCheaterFlags -> zero 0x548..54a & ret",
         0x326AE00,
         [0xA9BD57F6, 0xA9014FF4, 0xA9027BFD, 0x910083FD, 0xB0025008],
-        # adrp x8, #0x107c6b000; strb wzr,[x8,#0x548]; strb wzr,[x8,#0x549]; strb wzr,[x8,#0x54a]; ret
         [0xB0025008, 0x3915211F, 0x3915251F, 0x3915291F, 0xD65F03C0],
     ),
     ("OnCheaterDetected -> ret",          0x32690E0, [0xD105C3FF],             [0xD65F03C0]),
@@ -196,13 +188,24 @@ def enc_adrp(pc: int, target_page: int, rd: int = 16) -> int:
     return 0x90000000 | (immlo << 29) | (immhi << 5) | rd
 
 
+def enc_adr(pc: int, target_va: int, rd: int) -> int:
+    delta = target_va - pc
+    immlo = delta & 3
+    immhi = (delta >> 2) & 0x7FFFF
+    return 0x10000000 | (immlo << 29) | (immhi << 5) | rd
+
+
 def enc_ldrb_uimm(rt: int, rn: int, imm12: int) -> int:
     return 0x39400000 | ((imm12 & 0xFFF) << 10) | (rn << 5) | rt
 
 
-def enc_cbz(rt: int, insn_off: int, nz: bool = False) -> int:
+def enc_cmp_w_imm(rn: int, imm12: int) -> int:
+    return 0x7100001F | ((imm12 & 0xFFF) << 10) | (rn << 5)
+
+
+def enc_cbz(rt: int, insn_off: int, nz: bool = False, is64: bool = False) -> int:
     imm19 = insn_off & 0x7FFFF
-    base = 0x35000000 if nz else 0x34000000
+    base = (0xB5000000 if nz else 0xB4000000) if is64 else (0x35000000 if nz else 0x34000000)
     return base | (imm19 << 5) | rt
 
 
@@ -214,9 +217,28 @@ def enc_tbz(rt: int, bit: int, insn_off: int, nz: bool = False) -> int:
     return base | (b5 << 31) | (b40 << 19) | (imm14 << 5) | rt
 
 
+def enc_bcond(cond: int, insn_off: int) -> int:
+    imm19 = insn_off & 0x7FFFF
+    return 0x54000000 | (imm19 << 5) | (cond & 0xF)
+
+
 def enc_b(pc: int, dst: int) -> int:
     imm26 = ((dst - pc) >> 2) & 0x03FFFFFF
     return 0x14000000 | imm26
+
+
+def enc_bl(pc: int, dst: int) -> int:
+    imm26 = ((dst - pc) >> 2) & 0x03FFFFFF
+    return 0x94000000 | imm26
+
+
+# ARM64 condition codes
+COND_EQ = 0x0
+COND_NE = 0x1
+COND_HS = 0x2
+COND_LO = 0x3
+COND_GE = 0xA
+COND_LT = 0xB
 
 
 def restore_previous_patches(macho: bytearray) -> None:
@@ -228,8 +250,8 @@ def restore_previous_patches(macho: bytearray) -> None:
             struct.pack_into(f"<{len(words)}I", macho, off, *words)
             restored += 1
     cave_foff = CODE_CAVE_VA - BASE_VA
-    if any(b != 0 for b in macho[cave_foff : cave_foff + 4096]):
-        macho[cave_foff : cave_foff + 4096] = b"\x00" * 4096
+    if any(b != 0 for b in macho[cave_foff : cave_foff + 8192]):
+        macho[cave_foff : cave_foff + 8192] = b"\x00" * 8192
         restored += 1
     if restored:
         print(f"[CLEAN] Restored {restored} prior patch region(s) to original Township 41.0.0 state")
@@ -253,14 +275,15 @@ def apply_static_patch_list(macho: bytearray, patches: list) -> None:
 
 def apply_toggleable_trampolines(macho: bytearray) -> None:
     """
-    1) Apply permanent resign compatibility + Ultra Anti-Ban Shield (30 sites).
-    2) Install 12 live-toggleable ARM64 trampolines into __TEXT cave (0x106D44100),
-       gated by 10-byte flag table in __DATA (0x107D36000..0x107D36009).
+    1) Apply 30 permanent static Ultra Anti-Ban & resign compatibility patches.
+    2) Install 1 permanent backend BundleID spoof helper in cave (@ 0x101D9D784).
+    3) Install 23 live-toggleable ARM64 trampolines in __TEXT cave (0x106D44100),
+       gated by 16-byte flag table in __DATA (0x107D36000..0x107D3600F).
     """
     apply_static_patch_list(macho, RESIGN_COMPAT_PATCHES)
 
     cave_foff = CODE_CAVE_VA - BASE_VA
-    if any(b != 0 for b in macho[cave_foff : cave_foff + 4096]):
+    if any(b != 0 for b in macho[cave_foff : cave_foff + 8192]):
         raise RuntimeError(f"Code cave at {hex(CODE_CAVE_VA)} is not zero-filled!")
 
     cursor_va = CODE_CAVE_VA
@@ -273,15 +296,18 @@ def apply_toggleable_trampolines(macho: bytearray) -> None:
         cursor_va += len(words) * 4
         return start_va
 
+    def emit_bytes(raw: bytes) -> int:
+        nonlocal cursor_va
+        aligned = raw + b"\x00" * ((4 - (len(raw) % 4)) % 4)
+        start_va = cursor_va
+        foff = start_va - BASE_VA
+        macho[foff : foff + len(aligned)] = aligned
+        cursor_va += len(aligned)
+        return start_va
+
     def hook_dual_mode_spend(
         name: str, hook_foff: int, flag_idx: int, orig_u32: int, zero_spend_u32: int, add_u32: int
     ) -> None:
-        """
-        Dual-mode spend hook controlled by flag[flag_idx] and flag[9] (Safe Zero-Spend Mode):
-          - flag[flag_idx] == 0 -> orig_u32 (normal deduction)
-          - flag[flag_idx] != 0 && flag[9] != 0 -> zero_spend_u32 (no deduction, no balance spike!)
-          - flag[flag_idx] != 0 && flag[9] == 0 -> add_u32 (reverse-add on spend)
-        """
         hook_va = BASE_VA + hook_foff
         cur = struct.unpack_from("<I", macho, hook_foff)[0]
         if cur != orig_u32:
@@ -289,21 +315,21 @@ def apply_toggleable_trampolines(macho: bytearray) -> None:
         pc = cursor_va
         ret_va = hook_va + 4
         tramp = [
-            enc_adrp(pc, FLAG_TABLE_VA, 16),        # +0  x16 = &FlagTable
-            enc_ldrb_uimm(17, 16, flag_idx),        # +4  w17 = flag[flag_idx]
-            enc_cbz(17, 3, nz=True),                # +8  if w17 != 0 -> +20
-            orig_u32,                               # +12 normal spend
-            enc_b(pc + 16, ret_va),                 # +16
-            enc_ldrb_uimm(17, 16, 9),               # +20 w17 = flag[9] (Safe Zero-Spend)
-            enc_cbz(17, 3, nz=True),                # +24 if w17 != 0 -> +36
-            add_u32,                                # +28 reverse-add
-            enc_b(pc + 32, ret_va),                 # +32
-            zero_spend_u32,                         # +36 zero-spend (keep balance unchanged)
-            enc_b(pc + 40, ret_va),                 # +40
+            enc_adrp(pc, FLAG_TABLE_VA, 16),
+            enc_ldrb_uimm(17, 16, flag_idx),
+            enc_cbz(17, 3, nz=True),
+            orig_u32,
+            enc_b(pc + 16, ret_va),
+            enc_ldrb_uimm(17, 16, 9),               # Flag #9: Safe Zero-Spend Mode
+            enc_cbz(17, 3, nz=True),
+            add_u32,
+            enc_b(pc + 32, ret_va),
+            zero_spend_u32,
+            enc_b(pc + 40, ret_va),
         ]
         tramp_va = emit(tramp)
         struct.pack_into("<I", macho, hook_foff, enc_b(hook_va, tramp_va))
-        print(f"[TOGGLE #{flag_idx}] {name:26s} @ {hex(hook_va)} -> cave {hex(tramp_va)} (dual 0-spend/add)")
+        print(f"[TOGGLE #{flag_idx:2d}] {name:28s} @ {hex(hook_va)} -> cave {hex(tramp_va)} (dual)")
 
     def hook_single_insn(name: str, hook_foff: int, flag_idx: int, orig_u32: int, on_u32: int) -> None:
         hook_va = BASE_VA + hook_foff
@@ -323,7 +349,7 @@ def apply_toggleable_trampolines(macho: bytearray) -> None:
         ]
         tramp_va = emit(tramp)
         struct.pack_into("<I", macho, hook_foff, enc_b(hook_va, tramp_va))
-        print(f"[TOGGLE #{flag_idx}] {name:26s} @ {hex(hook_va)} -> cave {hex(tramp_va)}")
+        print(f"[TOGGLE #{flag_idx:2d}] {name:28s} @ {hex(hook_va)} -> cave {hex(tramp_va)}")
 
     def hook_barn_adds(name: str, hook_foff: int, flag_idx: int, orig_u32: int, cmp_u32: int, csel_x17_u32: int) -> None:
         hook_va = BASE_VA + hook_foff
@@ -345,7 +371,7 @@ def apply_toggleable_trampolines(macho: bytearray) -> None:
         ]
         tramp_va = emit(tramp)
         struct.pack_into("<I", macho, hook_foff, enc_b(hook_va, tramp_va))
-        print(f"[TOGGLE #{flag_idx}] {name:26s} @ {hex(hook_va)} -> cave {hex(tramp_va)}")
+        print(f"[TOGGLE #{flag_idx:2d}] {name:28s} @ {hex(hook_va)} -> cave {hex(tramp_va)}")
 
     def hook_mute_void(name: str, hook_foff: int, flag_idx: int, orig_u32: int) -> None:
         hook_va = BASE_VA + hook_foff
@@ -364,7 +390,32 @@ def apply_toggleable_trampolines(macho: bytearray) -> None:
         ]
         tramp_va = emit(tramp)
         struct.pack_into("<I", macho, hook_foff, enc_b(hook_va, tramp_va))
-        print(f"[TOGGLE #{flag_idx}] {name:26s} @ {hex(hook_va)} -> cave {hex(tramp_va)}")
+        print(f"[TOGGLE #{flag_idx:2d}] {name:28s} @ {hex(hook_va)} -> cave {hex(tramp_va)}")
+
+    def hook_ret_const32(name: str, hook_foff: int, flag_idx: int, orig_u32: int, ret_val: int) -> None:
+        """When flag != 0, immediately return ret_val in w0; else run orig_u32 and resume."""
+        hook_va = BASE_VA + hook_foff
+        cur = struct.unpack_from("<I", macho, hook_foff)[0]
+        if cur != orig_u32:
+            raise RuntimeError(f"Mismatch @ {hex(hook_va)} ({name}): expected {hex(orig_u32)}, got {hex(cur)}")
+        pc = cursor_va
+        ret_va = hook_va + 4
+        lo = ret_val & 0xFFFF
+        hi = (ret_val >> 16) & 0xFFFF
+        tramp = [
+            enc_adrp(pc, FLAG_TABLE_VA, 16),
+            enc_ldrb_uimm(16, 16, flag_idx),
+            enc_cbz(16, 4 if hi else 3, nz=False),
+            0x52800000 | (lo << 5),        # movz w0, #lo
+        ]
+        if hi:
+            tramp.append(0x72A00000 | (hi << 5))  # movk w0, #hi, lsl #16
+        tramp.append(0xD65F03C0)           # ret
+        tramp.append(orig_u32)
+        tramp.append(enc_b(pc + len(tramp) * 4, ret_va))
+        tramp_va = emit(tramp)
+        struct.pack_into("<I", macho, hook_foff, enc_b(hook_va, tramp_va))
+        print(f"[TOGGLE #{flag_idx:2d}] {name:28s} @ {hex(hook_va)} -> cave {hex(tramp_va)} (ret {ret_val})")
 
     def hook_unlim_barn(name: str, hook_foff: int, flag_idx: int, orig_u32: int, unlim_dst_va: int) -> None:
         hook_va = BASE_VA + hook_foff
@@ -383,7 +434,7 @@ def apply_toggleable_trampolines(macho: bytearray) -> None:
         ]
         tramp_va = emit(tramp)
         struct.pack_into("<I", macho, hook_foff, enc_b(hook_va, tramp_va))
-        print(f"[TOGGLE #{flag_idx}] {name:26s} @ {hex(hook_va)} -> cave {hex(tramp_va)}")
+        print(f"[TOGGLE #{flag_idx:2d}] {name:28s} @ {hex(hook_va)} -> cave {hex(tramp_va)}")
 
     def hook_gain_10x(name: str, hook_foff: int, flag_idx: int, orig_u32: int) -> None:
         hook_va = BASE_VA + hook_foff
@@ -405,38 +456,287 @@ def apply_toggleable_trampolines(macho: bytearray) -> None:
         ]
         tramp_va = emit(tramp)
         struct.pack_into("<I", macho, hook_foff, enc_b(hook_va, tramp_va))
-        print(f"[TOGGLE #{flag_idx}] {name:26s} @ {hex(hook_va)} -> cave {hex(tramp_va)}")
+        print(f"[TOGGLE #{flag_idx:2d}] {name:28s} @ {hex(hook_va)} -> cave {hex(tramp_va)}")
 
+    def hook_moves_no_dec(name: str, hook_foff: int, flag_idx: int, orig_u32: int) -> None:
+        """
+        At Collapse::MovesCounter::AddMoves(Direct):
+          orig: fadd s1, s0, s1 (0x1E212801), where s0=delta, s1=currentMoves
+        When flag != 0 and s0 < 0.0 -> skip fadd (keep s1 unchanged).
+        Positive deltas (adding moves) still execute normally.
+        """
+        hook_va = BASE_VA + hook_foff
+        cur = struct.unpack_from("<I", macho, hook_foff)[0]
+        if cur != orig_u32:
+            raise RuntimeError(f"Mismatch @ {hex(hook_va)} ({name}): expected {hex(orig_u32)}, got {hex(cur)}")
+        pc = cursor_va
+        ret_va = hook_va + 4
+        tramp = [
+            enc_adrp(pc, FLAG_TABLE_VA, 16),        # +0
+            enc_ldrb_uimm(16, 16, flag_idx),        # +4
+            enc_cbz(16, 3, nz=False),               # +8  if flag == 0 -> +20 (orig)
+            0x1E202008,                             # +12 fcmp s0, #0.0
+            enc_bcond(COND_LT, 3),                  # +16 if s0 < 0.0 -> +28 (skip fadd!)
+            orig_u32,                               # +20 fadd s1, s0, s1
+            enc_b(pc + 24, ret_va),                 # +24
+            enc_b(pc + 28, ret_va),                 # +28 (s1 unchanged!)
+        ]
+        tramp_va = emit(tramp)
+        struct.pack_into("<I", macho, hook_foff, enc_b(hook_va, tramp_va))
+        print(f"[TOGGLE #{flag_idx:2d}] {name:28s} @ {hex(hook_va)} -> cave {hex(tramp_va)}")
+
+    def hook_exp_multiplier(name: str, hook_foff: int, flag_idx: int, orig_u32: int) -> None:
+        """
+        At GameInfo::AddExperience (0x10340DBC0):
+          orig: add x21, x0, w21, sxtw (0x8B35C015), where x0=curExp, w21=delta
+        Reads multiplier M = flag[flag_idx]:
+          if M <= 1 -> orig_u32
+          else      -> mul w17, w21, w16; add x21, x0, w17, sxtw
+        """
+        hook_va = BASE_VA + hook_foff
+        cur = struct.unpack_from("<I", macho, hook_foff)[0]
+        if cur != orig_u32:
+            raise RuntimeError(f"Mismatch @ {hex(hook_va)} ({name}): expected {hex(orig_u32)}, got {hex(cur)}")
+        pc = cursor_va
+        ret_va = hook_va + 4
+        tramp = [
+            enc_adrp(pc, FLAG_TABLE_VA, 16),        # +0
+            enc_ldrb_uimm(16, 16, flag_idx),        # +4  w16 = M
+            enc_cmp_w_imm(16, 1),                   # +8  cmp w16, #1
+            enc_bcond(COND_HS, 1),                  # (unused placeholder replaced below)
+        ]
+        # Cleanly build with exact offsets:
+        # +0  adrp x16, FLAG_TABLE_VA
+        # +4  ldrb w16, [x16, #flag_idx]
+        # +8  cmp  w16, #2
+        # +12 b.lt +2 (to +20 orig)
+        # +16 b    +3 (to +28 mult)
+        # +20 orig_u32 (add x21, x0, w21, sxtw)
+        # +24 b ret_va
+        # +28 mul  w17, w21, w16      (0x1B107EB1)
+        # +32 add  x21, x0, w17, sxtw (0x8B31C015)
+        # +36 b ret_va
+        tramp = [
+            enc_adrp(pc, FLAG_TABLE_VA, 16),
+            enc_ldrb_uimm(16, 16, flag_idx),
+            enc_cmp_w_imm(16, 2),
+            enc_bcond(COND_LT, 2),
+            enc_b(pc + 16, pc + 28),
+            orig_u32,
+            enc_b(pc + 24, ret_va),
+            0x1B107EB1,                             # mul w17, w21, w16
+            0x8B31C015,                             # add x21, x0, w17, sxtw
+            enc_b(pc + 36, ret_va),
+        ]
+        tramp_va = emit(tramp)
+        struct.pack_into("<I", macho, hook_foff, enc_b(hook_va, tramp_va))
+        print(f"[TOGGLE #{flag_idx:2d}] {name:28s} @ {hex(hook_va)} -> cave {hex(tramp_va)}")
+
+    def hook_free_shop_getint(name: str, hook_foff: int, flag_idx: int, orig_u32: int) -> None:
+        """
+        At DataMap::GetInt epilogue (0x1020B22A4):
+          orig: ldp x29, x30, [sp, #0x30] (0xA9437BFD)
+          At entry: x0 = actual value, x20 = const char* key, [sp+0x38] = caller LR.
+        When Flag #10 (Free Shop) == 1:
+          - Bypass if caller LR is outside main binary __TEXT (0x100000000..0x106D44000) -> preserves real UI readout in dylib
+          - Bypass if caller LR is inside GameInfo internal mutation range (0x103418000..0x103425000) -> prevents save pollution!
+          - Byte-by-byte NUL-safe match for "money\\0" (floor 9,999,999) or "moneyCash\\0" (floor 999,999)
+        """
+        hook_va = BASE_VA + hook_foff
+        cur = struct.unpack_from("<I", macho, hook_foff)[0]
+        if cur != orig_u32:
+            raise RuntimeError(f"Mismatch @ {hex(hook_va)} ({name}): expected {hex(orig_u32)}, got {hex(cur)}")
+
+        pc = cursor_va
+        ret_va = hook_va + 4
+
+        # Build with symbolic labels for zero offset errors
+        insns: list[tuple] = []
+
+        def emit_op(word: int) -> None:
+            insns.append(("raw", word))
+
+        def emit_br(kind: str, label: str, arg1=0, arg2=0) -> None:
+            insns.append((kind, label, arg1, arg2))
+
+        labels: dict[str, int] = {}
+
+        def mark(label: str) -> None:
+            labels[label] = len(insns)
+
+        # 0) Check Flag #10
+        emit_op(enc_adrp(pc + len(insns) * 4, FLAG_TABLE_VA, 16))
+        emit_op(enc_ldrb_uimm(16, 16, flag_idx))
+        emit_br("cbz", "done", 16, False)
+
+        # 1) Null-check key pointer x20
+        emit_br("cbz64", "done", 20, False)
+
+        # 2) Check caller LR = [sp, #0x38] in x17
+        emit_op(0xF9401FF1)                                         # ldr x17, [sp, #0x38]
+        # Must be >= BASE_VA (slided) and < CODE_CAVE_VA (slided)
+        emit_op(enc_adrp(pc + len(insns) * 4, BASE_VA, 16))
+        emit_op(0xEB10023F)                                         # cmp x17, x16
+        emit_br("bcond", "done", COND_LO)
+        emit_op(enc_adrp(pc + len(insns) * 4, CODE_CAVE_VA, 16))
+        emit_op(0xEB10023F)                                         # cmp x17, x16
+        emit_br("bcond", "done", COND_HS)
+
+        # Skip if LR is inside GameInfo internal range [0x103418000, 0x103425000)
+        emit_op(enc_adrp(pc + len(insns) * 4, 0x103418000, 16))
+        emit_op(0xEB10023F)                                         # cmp x17, x16
+        emit_br("bcond", "check_key", COND_LO)
+        emit_op(enc_adrp(pc + len(insns) * 4, 0x103425000, 16))
+        emit_op(0xEB10023F)                                         # cmp x17, x16
+        emit_br("bcond", "done", COND_LO)
+
+        # 3) Byte-by-byte NUL-safe match: "money"
+        mark("check_key")
+        for idx_ch, ch in enumerate(b"money"):
+            emit_op(enc_ldrb_uimm(16, 20, idx_ch))
+            emit_op(enc_cmp_w_imm(16, ch))
+            emit_br("bcond", "done", COND_NE)
+
+        # Check byte[5]: '\0' -> "money"; 'C' -> check "ash\0"
+        emit_op(enc_ldrb_uimm(16, 20, 5))
+        emit_br("cbz", "is_coins", 16, False)
+        emit_op(enc_cmp_w_imm(16, ord("C")))
+        emit_br("bcond", "done", COND_NE)
+        for idx_ch, ch in enumerate(b"ash\x00", start=6):
+            emit_op(enc_ldrb_uimm(16, 20, idx_ch))
+            emit_op(enc_cmp_w_imm(16, ch))
+            emit_br("bcond", "done", COND_NE)
+
+        # Match "moneyCash": floor at 999,999 (0x000F423F)
+        emit_op(0x528847F0)                                         # movz w16, #0x423f
+        emit_op(0x72A001F0)                                         # movk w16, #0xf, lsl #16
+        emit_op(0xEB10001F)                                         # cmp x0, x16
+        emit_op(0x9A90A000)                                         # csel x0, x0, x16, ge
+        emit_br("b", "done")
+
+        # Match "money": floor at 9,999,999 (0x0098967F)
+        mark("is_coins")
+        emit_op(0x5292CFF0)                                         # movz w16, #0x967f
+        emit_op(0x72A01310)                                         # movk w16, #0x98, lsl #16
+        emit_op(0xEB10001F)                                         # cmp x0, x16
+        emit_op(0x9A90A000)                                         # csel x0, x0, x16, ge
+
+        mark("done")
+        emit_op(orig_u32)                                           # ldp x29, x30, [sp, #0x30]
+        emit_op(enc_b(pc + len(insns) * 4, ret_va))
+
+        # Assemble symbolic list into u32 words
+        words: list[int] = []
+        for idx_i, item in enumerate(insns):
+            kind = item[0]
+            if kind == "raw":
+                words.append(item[1])
+            elif kind == "cbz":
+                _, lbl, rt, nz = item
+                words.append(enc_cbz(rt, labels[lbl] - idx_i, nz=nz, is64=False))
+            elif kind == "cbz64":
+                _, lbl, rt, nz = item
+                words.append(enc_cbz(rt, labels[lbl] - idx_i, nz=nz, is64=True))
+            elif kind == "bcond":
+                _, lbl, cond, _ = item
+                words.append(enc_bcond(cond, labels[lbl] - idx_i))
+            elif kind == "b":
+                _, lbl, _, _ = item
+                words.append(enc_b(pc + idx_i * 4, pc + labels[lbl] * 4))
+            else:
+                raise RuntimeError(f"Unknown op kind {kind}")
+
+        tramp_va = emit(words)
+        struct.pack_into("<I", macho, hook_foff, enc_b(hook_va, tramp_va))
+        print(f"[TOGGLE #{flag_idx:2d}] {name:28s} @ {hex(hook_va)} -> cave {hex(tramp_va)} ({len(words)*4}B)")
+
+    def install_backend_bundleid_spoof(hook_foff: int, orig_u32: int) -> None:
+        """
+        At 0x101D9D784: orig is `bl 0x1034DD2BC` (GetBundleIdentifier -> std::string in [x8]).
+        Replace with `bl SpoofPackageBundleID` in cave, which builds an owned std::string
+        holding "com.playrix.township-ios" via game's native helper 0x10003B748.
+        """
+        hook_va = BASE_VA + hook_foff
+        cur = struct.unpack_from("<I", macho, hook_foff)[0]
+        if cur != orig_u32:
+            raise RuntimeError(f"Mismatch @ {hex(hook_va)} (BundleIDSpoof): expected {hex(orig_u32)}, got {hex(cur)}")
+
+        pc = cursor_va
+        lit_va = pc + 12 * 4  # 12 instructions before literal string
+        tramp = [
+            0xA9BF7BFD,                         # +0  stp x29, x30, [sp, #-0x10]!
+            0x910003FD,                         # +4  mov x29, sp
+            0xAA0803E0,                         # +8  mov x0, x8
+            0x52800301,                         # +12 mov w1, #24
+            enc_bl(pc + 16, 0x10003B748),       # +16 bl  std::string::__init_alloc(x0, 24)
+            enc_adr(pc + 20, lit_va, 1),        # +20 adr x1, literal_str
+            0x3DC00020,                         # +24 ldr q0, [x1]
+            0x3D800000,                         # +28 str q0, [x0]
+            0xF9400822,                         # +32 ldr x2, [x1, #16]
+            0xF9000802,                         # +36 str x2, [x0, #16]
+            0x3900601F,                         # +40 strb wzr, [x0, #24]
+            0xA8C17BFD,                         # +44 ldp x29, x30, [sp], #0x10
+            0xD65F03C0,                         # +48 ret
+        ]
+        # Fix lit_va because tramp has 13 instructions!
+        lit_va = pc + len(tramp) * 4
+        tramp[5] = enc_adr(pc + 20, lit_va, 1)
+        tramp_va = emit(tramp)
+        emit_bytes(b"com.playrix.township-ios\x00")
+        struct.pack_into("<I", macho, hook_foff, enc_bl(hook_va, tramp_va))
+        print(f"[SHIELD]    BackendPackageBundleIDSpoof  @ {hex(hook_va)} -> cave {hex(tramp_va)} ('com.playrix.township-ios')")
+
+    # ===== Permanent #31: Backend Package BundleID Spoof =====
+    install_backend_bundleid_spoof(0x1D9D784, 0x945CFECE)
+
+    # ===== Live Toggle Trampolines (23 hooks across Flags #0..#15) =====
     # 0: Cash spend (Safe Zero-Spend: mov w8, w0 | Reverse-Add: add w8, w0, w20)
-    hook_dual_mode_spend("SpendCash (moneyCash)",  0x3420C30, 0, 0x4B140008, 0x2A0003E8, 0x0B140008)
+    hook_dual_mode_spend("SpendCash (moneyCash)",      0x3420C30, 0,  0x4B140008, 0x2A0003E8, 0x0B140008)
     # 1: Coins spend (Safe Zero-Spend: mov w8, w0 | Reverse-Add: madd w8, w27, w26, w0)
-    hook_dual_mode_spend("SpendCoins (money)",     0x341E58C, 1, 0x1B1A8368, 0x2A0003E8, 0x1B1A0368)
-    # 2: Event / Regata / SP spend (Safe Zero-Spend vs Reverse-Add)
-    hook_dual_mode_spend("EventCash",              0x3422CB4, 2, 0x4B140009, 0x2A0003E9, 0x0B140009)
-    hook_dual_mode_spend("RegataCash",             0x3423038, 2, 0xCB080122, 0xAA0903E2, 0x8B080122)
-    hook_dual_mode_spend("SPCash",                 0x342361C, 2, 0xCB080122, 0xAA0903E2, 0x8B080122)
+    hook_dual_mode_spend("SpendCoins (money)",         0x341E58C, 1,  0x1B1A8368, 0x2A0003E8, 0x1B1A0368)
+    # 2: Event / Regata / SP spend
+    hook_dual_mode_spend("EventCash",                  0x3422CB4, 2,  0x4B140009, 0x2A0003E9, 0x0B140009)
+    hook_dual_mode_spend("RegataCash",                 0x3423038, 2,  0xCB080122, 0xAA0903E2, 0x8B080122)
+    hook_dual_mode_spend("SPCash",                     0x342361C, 2,  0xCB080122, 0xAA0903E2, 0x8B080122)
     # 3: Barn products no decrease
-    hook_barn_adds("BarnProducts",                 0x341C704, 3, 0x2B0002F8, 0x710002FF, 0x1A97B3F1)
+    hook_barn_adds("BarnProducts",                     0x341C704, 3,  0x2B0002F8, 0x710002FF, 0x1A97B3F1)
     # 4: Barn materials no decrease
-    hook_barn_adds("BarnMaterials",                0x341B9B8, 4, 0x2B000338, 0x7100033F, 0x1A99B3F1)
+    hook_barn_adds("BarnMaterials",                    0x341B9B8, 4,  0x2B000338, 0x7100033F, 0x1A99B3F1)
     # 5: AntiCheat telemetry report mute
-    hook_mute_void("AntiCheatReport",              0x326BCE0, 5, 0xD102C3FF)
+    hook_mute_void("AntiCheatReport",                  0x326BCE0, 5,  0xD102C3FF)
     # 6: Unlimited Barn Capacity (9,999,999)
-    hook_unlim_barn("UnlimitedBarnCapacity",       0x2809298, 6, 0x37000940, 0x1028093C0)
+    hook_unlim_barn("UnlimitedBarnCapacity",           0x2809298, 6,  0x37000940, 0x1028093C0)
     # 7: Infinite Mini-Game / Match-3 Lives
-    hook_single_insn("InfiniteMiniGameLives",      0x18EC0C8, 7, 0xCB080122, 0xAA0903E2)
+    hook_single_insn("InfiniteMiniGameLives",          0x18EC0C8, 7,  0xCB080122, 0xAA0903E2)
     # 8: 10x Coins & Cash Gain
-    hook_gain_10x("AddCoins (10x Gain)",           0x341D3F0, 8, 0x8B20C102)
-    hook_gain_10x("AddCash  (10x Gain)",           0x341F78C, 8, 0x8B20C102)
+    hook_gain_10x("AddCoins (10x Gain)",               0x341D3F0, 8,  0x8B20C102)
+    hook_gain_10x("AddCash  (10x Gain)",               0x341F78C, 8,  0x8B20C102)
+    # 10: Free Shop / Bypass Balance Check (non-persistent)
+    hook_free_shop_getint("FreeShop (GetInt floor)",   0x20B22A4, 10, 0xA9437BFD)
+    # 11: Match-3 Infinite Moves (safe on win bonus)
+    hook_moves_no_dec("Match3MovesDirect (no dec)",    0x4678EEC, 11, 0x1E212801)
+    hook_moves_no_dec("Match3Moves (no dec)",          0x4678F64, 11, 0x1E212801)
+    # 12: Match-3 Free Unlimited Boosters (all 6 Booster::isFree +0x41 read sites)
+    hook_single_insn("M3BoosterFree #1 (w8)",          0x48B53BC, 12, 0x39410508, 0x52800028)
+    hook_single_insn("M3BoosterFree #2 (w8)",          0x48CC0A0, 12, 0x39410408, 0x52800028)
+    hook_single_insn("M3BoosterFree #3 (w24)",         0x48CE17C, 12, 0x39410418, 0x52800038)
+    hook_single_insn("M3BoosterFree #4 (w22)",         0x48CFD04, 12, 0x39410676, 0x52800036)
+    hook_single_insn("M3BoosterFree #5 (w22)",         0x48D4B34, 12, 0x39410416, 0x52800036)
+    hook_single_insn("M3BoosterFree #6 (w8)",          0x48D5008, 12, 0x39410508, 0x52800028)
+    # 13: Expedition Infinite Energy (SpendEnergy -> return 1)
+    hook_ret_const32("ExpeditionInfEnergy",            0x0776A18, 13, 0xD10203FF, 1)
+    # 14: Custom Exp Multiplier (1x/2x/5x/10x)
+    hook_exp_multiplier("AddExperience (1x..10x)",     0x340DBC0, 14, 0x8B35C015)
+    # 15: Unlimited Town Population Cap (999,999)
+    hook_ret_const32("UnlimitedPopulationCap",         0x341A21C, 15, 0xA9BF7BFD, 999999)
 
     print(f"[CAVE]  Total trampoline code: {cursor_va - CODE_CAVE_VA} bytes @ {hex(CODE_CAVE_VA)}")
-    print(f"[FLAGS] Shared 10-byte toggle table @ {hex(FLAG_TABLE_VA)}")
+    print(f"[FLAGS] Shared 16-byte toggle table @ {hex(FLAG_TABLE_VA)}")
 
 
 def inject_lc_load_dylib(macho: bytearray, install_name: str) -> None:
     """
-    Strip any legacy mod LC_LOAD_DYLIB entries (e.g. TownshipMod.dylib) and place
-    the new install_name BEFORE LC_CODE_SIGNATURE, keeping LC_CODE_SIGNATURE last.
+    Strip any legacy mod LC_LOAD_DYLIB entries and place install_name BEFORE LC_CODE_SIGNATURE.
     """
     magic, cputype, cpusubtype, filetype, ncmds, sizeofcmds, flags, reserved = struct.unpack_from(
         "<IIIIIIII", macho, 0
@@ -544,10 +844,10 @@ def process_ipa(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Township 41.0.0 IPA Patcher & Stealth Dylib Injector (v4.2)")
+    ap = argparse.ArgumentParser(description="Township 41.0.0 IPA Patcher & Stealth Dylib Injector (v5.0)")
     ap.add_argument("--ipa", required=True, help="Path to Township 41.0.0 IPA")
     ap.add_argument("--out", required=True, help="Output modified IPA path")
-    ap.add_argument("--toggleable", action="store_true", help="Install 30-site Ultra Anti-Ban + 12 dual-mode trampolines")
+    ap.add_argument("--toggleable", action="store_true", help="Install 31-site Ultra Anti-Ban + 23 live trampolines")
     ap.add_argument("--patch", "--patch-all", dest="patch_all", action="store_true", help="Apply all static always-on patches")
     ap.add_argument("--patch-currency", action="store_true", help="Static: Coins/Cash/Event/Regata/SP spend->add")
     ap.add_argument("--patch-barn", action="store_true", help="Static: Barn products & materials no-decrease")
