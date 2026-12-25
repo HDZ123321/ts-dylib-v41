@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 r"""
-Township (梦想城镇) v41.0.0 IPA Patcher & Stealth Dylib Injector (v5.2 Multi-Slot Fixed & Ultra Anti-Ban).
+Township (梦想城镇) v41.0.0 IPA Patcher & Stealth Dylib Injector (v5.3 GameThread Native Sync & Real Keys).
 
 v5.0 Complete Architecture:
   1) Permanent Sideload Compatibility, Ultra Anti-Ban Shield & BundleID Spoof (31 verified ARM64 sites):
@@ -74,6 +74,12 @@ ORIG_INSNS = {
     0x340DBC0: [0x8B35C015],
     0x341A21C: [0xA9BF7BFD],
     0x1D9D784: [0x945CFECE],
+    # v5.3 Game-Thread Tick & Spend HUD live-sync sites
+    0x1336068: [0x97CC7FD4],
+    0x1336074: [0x946D4F3A],
+    0x341E5B0: [0x1B1AFF69],
+    0x341E5DC: [0x1B0AFD29],
+    0x3420C54: [0x4B1403F7],
     # Resign compat sites
     0x34D4D1C: [0xD10203FF, 0x6D0223E9],
     0x34D4CF0: [0xA9BE4FF4, 0xA9017BFD],
@@ -686,6 +692,37 @@ def apply_toggleable_trampolines(macho: bytearray) -> None:
         struct.pack_into("<I", macho, hook_foff, enc_bl(hook_va, tramp_va))
         print(f"[SHIELD]    BackendPackageBundleIDSpoof  @ {hex(hook_va)} -> cave {hex(tramp_va)} ('com.playrix.township-ios')")
 
+    def hook_game_thread_tick(name: str, hook_foff: int, orig_u32: int, orig_target_va: int) -> None:
+        """
+        Hook unconditional engine frame-loop call (0x101336074: bl 0x102e89d5c).
+        Runs every frame across Town, Match-3, Expedition, and Menus (never skipped by cbz).
+        Fast path (99.99% frames): checks byte [FLAG_TABLE_VA + 0x18] == 0 -> immediately returns.
+        Slow path: preserves q8/q9 (frame dt in v8), loads callback ptr from [FLAG_TABLE_VA + 0x10],
+                   and executes CMGameThreadTick() natively on the real game engine thread.
+        """
+        hook_va = BASE_VA + hook_foff
+        cur = struct.unpack_from("<I", macho, hook_foff)[0]
+        if cur != orig_u32:
+            raise RuntimeError(f"Mismatch @ {hex(hook_va)} ({name}): expected {hex(orig_u32)}, got {hex(cur)}")
+        pc = cursor_va
+        ret_va = hook_va + 4
+        tramp = [
+            enc_bl(pc, orig_target_va),             # +0  bl  GameField::Update
+            enc_adrp(pc + 4, FLAG_TABLE_VA, 16),    # +4  adrp x16, FLAG_TABLE_VA
+            enc_ldrb_uimm(17, 16, 0x18),            # +8  ldrb w17, [x16, #0x18] (pending flag)
+            enc_cbz(17, 7, nz=False),               # +12 cbz w17, +40 (fast return)
+            0xF9400A10,                             # +16 ldr x16, [x16, #0x10] (fn ptr)
+            enc_cbz(16, 5, nz=False, is64=True),    # +20 cbz x16, +40 (null guard)
+            0xADBF27E8,                             # +24 stp q8, q9, [sp, #-0x20]!
+            0xD63F0200,                             # +28 blr x16
+            0xACC127E8,                             # +32 ldp q8, q9, [sp], #0x20
+            enc_b(pc + 36, ret_va),                 # +36 b ret_va
+            enc_b(pc + 40, ret_va),                 # +40 b ret_va
+        ]
+        tramp_va = emit(tramp)
+        struct.pack_into("<I", macho, hook_foff, enc_b(hook_va, tramp_va))
+        print(f"[ENGINE]    {name:28s} @ {hex(hook_va)} -> cave {hex(tramp_va)} (cb @ +0x10, flag @ +0x18)")
+
     # ===== Permanent #31: Backend Package BundleID Spoof =====
     install_backend_bundleid_spoof(0x1D9D784, 0x945CFECE)
 
@@ -729,6 +766,13 @@ def apply_toggleable_trampolines(macho: bytearray) -> None:
     hook_exp_multiplier("AddExperience (1x..10x)",     0x340DBC0, 14, 0x8B35C015)
     # 15: Unlimited Town Population Cap (999,999)
     hook_ret_const32("UnlimitedPopulationCap",         0x341A21C, 15, 0xA9BF7BFD, 999999)
+
+    # ===== v5.3: Game-Thread Native Command Pump & Spend HUD Live Sync =====
+    hook_game_thread_tick("GameThreadTick (MainLoop)",  0x1336074, 0x946D4F3A, 0x102E89D5C)
+    # Sync HUD EventBus delta on SpendCoins / SpendCash so top bar reflects 0-spend or +add live
+    hook_dual_mode_spend("SpendCoins HUD delta #1",    0x341E5B0, 1,  0x1B1AFF69, 0x2A1F03E9, 0x1B1A7F69)
+    hook_dual_mode_spend("SpendCoins HUD delta #2",    0x341E5DC, 1,  0x1B0AFD29, 0x2A1F03E9, 0x1B0A7D29)
+    hook_dual_mode_spend("SpendCash  HUD delta",       0x3420C54, 0,  0x4B1403F7, 0x2A1F03F7, 0x2A1403F7)
 
     print(f"[CAVE]  Total trampoline code: {cursor_va - CODE_CAVE_VA} bytes @ {hex(CODE_CAVE_VA)}")
     print(f"[FLAGS] Shared 16-byte toggle table @ {hex(FLAG_TABLE_VA)}")
@@ -844,7 +888,7 @@ def process_ipa(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Township 41.0.0 IPA Patcher & Stealth Dylib Injector (v5.2)")
+    ap = argparse.ArgumentParser(description="Township 41.0.0 IPA Patcher & Stealth Dylib Injector (v5.3)")
     ap.add_argument("--ipa", required=True, help="Path to Township 41.0.0 IPA")
     ap.add_argument("--out", required=True, help="Output modified IPA path")
     ap.add_argument("--toggleable", action="store_true", help="Install 31-site Ultra Anti-Ban + 23 live trampolines")

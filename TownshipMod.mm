@@ -11,33 +11,47 @@
 
 // ============================================================================
 // Township (梦想城镇) v41.0.0 (com.playrix.township-ios)
-// All-in-One Ultra Anti-Ban & Multi-Slot Save Manager Floating Menu (v5.2)
+// All-in-One Ultra Anti-Ban & Multi-Slot Save Manager Floating Menu (v5.3)
 // Stealth Dylib Name: libCoreMetrics.dylib
 //
-// v5.2 Critical Multi-Slot Fixes (Reverse-Engineered & Verified):
-//   1. Removed unsafe UIKit-thread direct C++ GameInfo::SaveGame call that could
-//      crash before writing pending.plist; now writes & verifies pending.plist FIRST.
-//   2. Full Library root sweep: backs up, wipes & restores Library/Saves (M3GameInfo.db),
-//      Library/Write (DeviceID 4th store / engine write dir), Library/Caches/Saves,
-//      Library/Cookies, Library/HTTPStorages, Library/WebKit, plus Documents/,
-//      Library/Application Support/ (preserving Updates/Assets!), and ALL NSUserDefaults
-//      suite domains in cfprefsd.
-//   3. Exact Keychain persistent-ref deletion + class-wide fallback (wipes DeviceID &
-//      UniqueDeviceIdentifier cleanly) + per-slot IDFV & IDFA & GameCenter isolation.
-//   4. Displays live last-commit diagnostic receipt directly in the Saves tab.
+// v5.3 Major Reliability & Real-Effect Fixes:
+//   1. Game-Thread Command Pump (hooked on unconditional MainLoop @ 0x101336074):
+//      All currency/exp/material edits & native SaveGame execute natively on
+//      Township's real game engine thread (<=16ms latency, works in Town/Match3/Expedition).
+//   2. Native GameInfo::AddCoinsWrapper (0x1033ECC68) & AddCashWrapper (0x1033ECD74)
+//      & SetExperience (0x10341A014): top HUD coins/cash/exp bar jumps live,
+//      triggers real level-ups, sets dirtyFlag, balances earnedCash + GHash.
+//   3. Fixed ALL Supply Kit Keys to binary-verified real Township 41.0.0 keys:
+//      nailMat, hammerMat, paintRedMat, Brick, Glass, Plita, drill, powersaw,
+//      jackhammer, m1, m2, m3, pick, axe, TNT, Dynamite + native SetMaterialCount
+//      (0x10340E718) + UpdateAddPanel (0x101452D84) UI refresh.
+//   4. Dynamic Engine Material Table Sweep (0x107CE0AD0): one-tap +100 to EVERY
+//      real material loaded from decrypted All_Materials.xml at runtime!
+//   5. FreeShop auto-links Safe Zero-Spend + Coins/Cash No-Decrease, and SpendCoins/
+//      SpendCash HUD deltas sync live on top bar.
 // ============================================================================
 
-static constexpr uintptr_t kVA_GameInfo        = 0x107CE5958ULL;
-static constexpr uintptr_t kVA_GameInfoMap     = 0x107CE5998ULL;
-static constexpr uintptr_t kVA_GetInt          = 0x1020B225CULL;
-static constexpr uintptr_t kVA_SetInt          = 0x1020B2ECCULL;
-static constexpr uintptr_t kVA_SetBool         = 0x1020B3014ULL;
-static constexpr uintptr_t kVA_RemoveKey       = 0x1020B3430ULL;
-static constexpr uintptr_t kVA_GetLevel        = 0x1033D1D34ULL;
-static constexpr uintptr_t kVA_UpdateCashGHash = 0x10326C29CULL;
-static constexpr uintptr_t kVA_CheaterFlags    = 0x107C6B548ULL;
-static constexpr uintptr_t kVA_FlagTable       = 0x107D36000ULL;
-static constexpr int64_t   kShadowXorKey       = 0x1E5D6A06LL;
+static constexpr uintptr_t kVA_GameInfo          = 0x107CE5958ULL;
+static constexpr uintptr_t kVA_GameInfoMap       = 0x107CE5998ULL;
+static constexpr uintptr_t kVA_GameInfoDirty     = 0x107CE5AF0ULL;
+static constexpr uintptr_t kVA_MaterialTableVec  = 0x107CE0AD0ULL; // std::vector<MaterialInfo>, stride 0x140
+static constexpr uintptr_t kVA_SaveGame          = 0x1033E48F4ULL;
+static constexpr uintptr_t kVA_AddCoinsWrap      = 0x1033ECC68ULL;
+static constexpr uintptr_t kVA_AddCashWrap       = 0x1033ECD74ULL;
+static constexpr uintptr_t kVA_SetExperience     = 0x10341A014ULL;
+static constexpr uintptr_t kVA_SetMaterialCount  = 0x10340E718ULL;
+static constexpr uintptr_t kVA_SendUIMessage     = 0x101452D84ULL;
+static constexpr uintptr_t kVA_GetInt            = 0x1020B225CULL;
+static constexpr uintptr_t kVA_SetInt            = 0x1020B2ECCULL;
+static constexpr uintptr_t kVA_SetBool           = 0x1020B3014ULL;
+static constexpr uintptr_t kVA_RemoveKey         = 0x1020B3430ULL;
+static constexpr uintptr_t kVA_GetLevel          = 0x1033D1D34ULL;
+static constexpr uintptr_t kVA_UpdateCashGHash   = 0x10326C29CULL;
+static constexpr uintptr_t kVA_CheaterFlags      = 0x107C6B548ULL;
+static constexpr uintptr_t kVA_FlagTable         = 0x107D36000ULL;
+static constexpr uintptr_t kVA_TickCallbackSlot  = 0x107D36010ULL; // void (*)(void)
+static constexpr uintptr_t kVA_TickPendingFlag   = 0x107D36018ULL; // volatile uint8_t
+static constexpr int64_t   kShadowXorKey         = 0x1E5D6A06LL;
 
 enum CMFlagIndex : NSInteger {
     kFlagSpendCash     = 0,  // 绿钞免扣/反加 (受 Flag #9 控制)
@@ -59,12 +73,63 @@ enum CMFlagIndex : NSInteger {
     kFlagCount         = 16,
 };
 
-using FnGetInt          = int64_t (*)(void *map, const char *key, int64_t defaultVal);
-using FnSetInt          = void (*)(void *map, const char *key, int64_t value);
-using FnSetBool         = void (*)(void *map, const char *key, bool value);
-using FnRemoveKey       = void (*)(void *map, const char *key);
-using FnGetLevel        = int32_t (*)(void *gameInfo);
-using FnUpdateCashGHash = void (*)(int32_t cash);
+// Apple arm64 libc++ std::string ABI layout (verified in binary: byte[23] >= 0 -> SSO short string)
+struct CMCppString {
+    union {
+        struct {
+            char data[23];
+            uint8_t size;
+        } s;
+        struct {
+            const char *ptr;
+            uint64_t size;
+            uint64_t cap;
+        } l;
+    } u;
+};
+static_assert(sizeof(CMCppString) == 24, "CMCppString must be 24 bytes");
+
+static inline void CMInitCppString(CMCppString *out, const char *cstr) {
+    memset(out, 0, sizeof(*out));
+    if (!cstr) return;
+    size_t n = strlen(cstr);
+    if (n <= 22) {
+        memcpy(out->u.s.data, cstr, n);
+        out->u.s.data[n] = '\0';
+        out->u.s.size = (uint8_t)n;
+    } else {
+        out->u.l.ptr  = cstr;
+        out->u.l.size = (uint64_t)n;
+        out->u.l.cap  = ((uint64_t)n + 1ULL) | (1ULL << 63);
+    }
+}
+
+static inline const char *CMReadCppString(const uint8_t *raw, size_t *outLen) {
+    if (!raw) { if (outLen) *outLen = 0; return ""; }
+    int8_t tag = (int8_t)raw[23];
+    if (tag < 0) {
+        const char *p = *(const char *const *)raw;
+        uint64_t sz   = *(const uint64_t *)(raw + 8);
+        if (outLen) *outLen = (size_t)sz;
+        return p ? p : "";
+    } else {
+        if (outLen) *outLen = (size_t)(uint8_t)tag;
+        return (const char *)raw;
+    }
+}
+
+using FnGetInt           = int64_t (*)(void *map, const char *key, int64_t defaultVal);
+using FnSetInt           = void (*)(void *map, const char *key, int64_t value);
+using FnSetBool          = void (*)(void *map, const char *key, bool value);
+using FnRemoveKey        = void (*)(void *map, const char *key);
+using FnGetLevel         = int32_t (*)(void *gameInfo);
+using FnUpdateCashGHash  = void (*)(int32_t cash);
+using FnSaveGame         = void (*)(void *gameInfo, uint64_t params);
+using FnAddCoinsWrap     = void (*)(void *gameInfo, int32_t amount, const CMCppString *src, bool notifyHUD);
+using FnAddCashWrap      = void (*)(void *gameInfo, int32_t amount, const CMCppString *src, const CMCppString *detail, bool notifyHUD, bool isPaid);
+using FnSetExperience    = void (*)(void *gameInfo, const int64_t *newExpPtr);
+using FnSetMaterialCount = void (*)(void *gameInfo, const CMCppString *matId, int32_t newCount);
+using FnSendUIMessage    = void (*)(const CMCppString *target, const CMCppString *msg);
 
 static inline uintptr_t MainImageSlide(void) {
     static uintptr_t slide = 0;
@@ -100,6 +165,11 @@ static inline BOOL CMIsGameLoaded(void) {
     return gi && gi[0x98D] != 0;
 }
 
+static inline void CMMarkGameInfoDirty(void) {
+    volatile uint8_t *dirty = (volatile uint8_t *)(MainImageSlide() + kVA_GameInfoDirty);
+    *dirty = 1;
+}
+
 static inline int64_t CMGetInt(const char *key) {
     FnGetInt fn = (FnGetInt)(MainImageSlide() + kVA_GetInt);
     return fn(GameInfoMapPtr(), key, 0);
@@ -108,16 +178,19 @@ static inline int64_t CMGetInt(const char *key) {
 static inline void CMSetInt(const char *key, int64_t val) {
     FnSetInt fn = (FnSetInt)(MainImageSlide() + kVA_SetInt);
     fn(GameInfoMapPtr(), key, val);
+    CMMarkGameInfoDirty();
 }
 
 static inline void CMSetBool(const char *key, bool val) {
     FnSetBool fn = (FnSetBool)(MainImageSlide() + kVA_SetBool);
     fn(GameInfoMapPtr(), key, val);
+    CMMarkGameInfoDirty();
 }
 
 static inline void CMRemoveKey(const char *key) {
     FnRemoveKey fn = (FnRemoveKey)(MainImageSlide() + kVA_RemoveKey);
     fn(GameInfoMapPtr(), key);
+    CMMarkGameInfoDirty();
 }
 
 static inline int32_t CMGetLevel(void) {
@@ -201,38 +274,233 @@ static inline void CMDeepSanitizeCheaterSave(void) {
     CMSyncAllShadows();
 }
 
-static inline int64_t CMApplyValue(const char *key, int64_t amount, BOOL setMode) {
-    int64_t oldVal = CMGetInt(key);
-    int64_t next = setMode ? amount : (oldVal + amount);
+// ================= Native Game-Thread Operations =================
+
+static inline void CMNotifyMaterialUIUpdate(void) {
+    CMCppString panel, msg;
+    CMInitCppString(&panel, "OpenConditions");
+    CMInitCppString(&msg,   "UpdateAddPanel");
+    FnSendUIMessage fn = (FnSendUIMessage)(MainImageSlide() + kVA_SendUIMessage);
+    fn(&panel, &msg);
+}
+
+static inline int64_t CMNativeApplyCoinsOnGameThread(int64_t amount, BOOL setMode) {
+    int64_t cur = CMGetInt("money");
+    int64_t target = setMode ? amount : (cur + amount);
+    if (target < 0) target = 0;
+    if (target > 2000000000LL) target = 2000000000LL;
+
+    // Temporarily suppress 10x gain while calling native AddCoinsWrapper so amount is exact
+    volatile uint8_t *flags = FlagTablePtr();
+    uint8_t savedGain10x = flags[kFlagGain10x];
+    flags[kFlagGain10x] = 0;
+
+    CMCppString src;
+    CMInitCppString(&src, "reward");
+    FnAddCoinsWrap fnAdd = (FnAddCoinsWrap)(MainImageSlide() + kVA_AddCoinsWrap);
+
+    if (target > cur) {
+        int64_t diff = target - cur;
+        int32_t delta = (diff > 2000000000LL) ? 2000000000 : (int32_t)diff;
+        fnAdd(GameInfoPtr(), delta, &src, true);
+    } else if (target < cur) {
+        CMSetInt("money", target);
+    }
+
+    flags[kFlagGain10x] = savedGain10x;
+    return CMGetInt("money");
+}
+
+static inline int64_t CMNativeApplyCashOnGameThread(int64_t amount, BOOL setMode) {
+    int64_t cur = CMGetInt("moneyCash");
+    int64_t target = setMode ? amount : (cur + amount);
+    if (target < 0) target = 0;
+    if (target > 200000000LL) target = 200000000LL;
+
+    volatile uint8_t *flags = FlagTablePtr();
+    uint8_t savedGain10x = flags[kFlagGain10x];
+    flags[kFlagGain10x] = 0;
+
+    CMCppString src, detail;
+    CMInitCppString(&src, "reward");
+    CMInitCppString(&detail, "");
+    FnAddCashWrap fnAdd = (FnAddCashWrap)(MainImageSlide() + kVA_AddCashWrap);
+
+    if (target > cur) {
+        int64_t diff = target - cur;
+        int32_t delta = (diff > 200000000LL) ? 200000000 : (int32_t)diff;
+        fnAdd(GameInfoPtr(), delta, &src, &detail, true, false);
+    } else if (target < cur) {
+        CMSetInt("moneyCash", target);
+    }
+
+    flags[kFlagGain10x] = savedGain10x;
+    int64_t finalCash = CMGetInt("moneyCash");
+    CMRebalanceCashLedger(finalCash);
+    return finalCash;
+}
+
+static inline int64_t CMNativeApplyExpOnGameThread(int64_t amount, BOOL setMode) {
+    int64_t cur = CMGetInt("experience");
+    int64_t next = setMode ? amount : (cur + amount);
+    if (next < 0) next = 0;
+    FnSetExperience fnExp = (FnSetExperience)(MainImageSlide() + kVA_SetExperience);
+    fnExp(GameInfoPtr(), &next);
+    CMSyncShadowIfNeeded("experience", next);
+    CMMarkGameInfoDirty();
+    return CMGetInt("experience");
+}
+
+static inline int64_t CMNativeApplyMaterialOnGameThread(const char *matKey, int64_t amount, BOOL setMode) {
+    int64_t cur = CMGetInt(matKey);
+    int64_t next = setMode ? amount : (cur + amount);
+    if (next < 0) next = 0;
+    if (next > 999999LL) next = 999999LL;
+
+    CMCppString s;
+    CMInitCppString(&s, matKey);
+    FnSetMaterialCount fnMat = (FnSetMaterialCount)(MainImageSlide() + kVA_SetMaterialCount);
+    fnMat(GameInfoPtr(), &s, (int32_t)next);
+    CMSyncShadowIfNeeded(matKey, next);
+    CMMarkGameInfoDirty();
+    return CMGetInt(matKey);
+}
+
+static inline int64_t CMNativeApplyGenericKeyOnGameThread(const char *key, int64_t amount, BOOL setMode) {
+    if (strcmp(key, "money") == 0)      return CMNativeApplyCoinsOnGameThread(amount, setMode);
+    if (strcmp(key, "moneyCash") == 0)  return CMNativeApplyCashOnGameThread(amount, setMode);
+    if (strcmp(key, "experience") == 0) return CMNativeApplyExpOnGameThread(amount, setMode);
+
+    int64_t cur = CMGetInt(key);
+    int64_t next = setMode ? amount : (cur + amount);
     if (next < 0) next = 0;
     CMSetInt(key, next);
     CMSyncShadowIfNeeded(key, next);
-    if (strcmp(key, "moneyCash") == 0) {
-        int64_t delta = next - oldVal;
-        if (delta > 0) {
-            CMSetInt("earnedCash", CMGetInt("earnedCash") + delta);
-        }
-        CMRebalanceCashLedger(next);
-    }
     return next;
 }
 
+static inline NSInteger CMNativeAddAllEngineMaterialsOnGameThread(int32_t delta) {
+    // Read Township's runtime decrypted All_Materials.xml vector @ 0x107CE0AD0 (stride 0x140)
+    uintptr_t vecAddr = MainImageSlide() + kVA_MaterialTableVec;
+    const uint8_t *beginPtr = *(const uint8_t *const *)(vecAddr + 0);
+    const uint8_t *endPtr   = *(const uint8_t *const *)(vecAddr + 8);
+    if (!beginPtr || !endPtr || endPtr <= beginPtr) return 0;
+
+    uintptr_t bytes = (uintptr_t)(endPtr - beginPtr);
+    if ((bytes % 0x140) != 0) return 0;
+    size_t count = bytes / 0x140;
+    if (count == 0 || count > 500) return 0;
+
+    NSInteger applied = 0;
+    for (size_t i = 0; i < count; i++) {
+        const uint8_t *elem = beginPtr + i * 0x140;
+        size_t slen = 0;
+        const char *idStr = CMReadCppString(elem, &slen);
+        if (!idStr || slen == 0 || slen > 48) continue;
+        // Sanity check printable ASCII identifier
+        BOOL valid = YES;
+        char buf[64];
+        for (size_t k = 0; k < slen; k++) {
+            unsigned char c = (unsigned char)idStr[k];
+            if (c < 0x21 || c > 0x7E) { valid = NO; break; }
+            buf[k] = (char)c;
+        }
+        if (!valid) continue;
+        buf[slen] = '\0';
+        CMNativeApplyMaterialOnGameThread(buf, delta, NO);
+        applied++;
+    }
+    if (applied > 0) {
+        CMNotifyMaterialUIUpdate();
+    }
+    return applied;
+}
+
+static inline void CMNativeSaveGameOnGameThread(void) {
+    uint8_t *gi = (uint8_t *)GameInfoPtr();
+    if (!gi) return;
+    if (gi[0x98D] != 0 && gi[0x6D5] == 0) {
+        FnSaveGame fn = (FnSaveGame)(MainImageSlide() + kVA_SaveGame);
+        fn(gi, 1ULL);
+    }
+}
+
+// ================= Thread-Safe Game-Thread Command Queue =================
+
+static NSLock *gGameQueueLock = nil;
+static NSMutableArray<dispatch_block_t> *gGameQueue = nil;
+static volatile uint32_t gGameThreadTickCount = 0;
+
+static void CMInitGameThreadQueue(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        gGameQueueLock = [[NSLock alloc] init];
+        gGameQueue = [NSMutableArray array];
+    });
+}
+
+static void CMGameThreadTick(void) {
+    gGameThreadTickCount++;
+    NSArray<dispatch_block_t> *batch = nil;
+    [gGameQueueLock lock];
+    if (gGameQueue.count > 0) {
+        batch = [gGameQueue copy];
+        [gGameQueue removeAllObjects];
+    }
+    *(volatile uint8_t *)(MainImageSlide() + kVA_TickPendingFlag) = 0;
+    [gGameQueueLock unlock];
+
+    if (batch.count > 0) {
+        @autoreleasepool {
+            for (dispatch_block_t blk in batch) {
+                blk();
+            }
+        }
+    }
+}
+
+static void CMInstallGameThreadHookPtr(void) {
+    CMInitGameThreadQueue();
+    *(uintptr_t *)(MainImageSlide() + kVA_TickCallbackSlot) = (uintptr_t)&CMGameThreadTick;
+    // Arm one bootstrap tick so the very first frame activates gGameThreadTickCount > 0 and clears flag to 0.
+    *(volatile uint8_t *)(MainImageSlide() + kVA_TickPendingFlag) = 1;
+}
+
+static void CMEnqueueOnGameThread(dispatch_block_t blk, dispatch_block_t fallbackIfNotInWorld) {
+    CMInitGameThreadQueue();
+    if (gGameThreadTickCount > 0 || CMIsGameLoaded()) {
+        __block BOOL ran = NO;
+        dispatch_block_t copiedBlk = [blk copy];
+        dispatch_block_t copiedFallback = [fallbackIfNotInWorld copy];
+        dispatch_block_t wrapped = ^{
+            BOOL shouldRun = NO;
+            [gGameQueueLock lock];
+            if (!ran) { ran = YES; shouldRun = YES; }
+            [gGameQueueLock unlock];
+            if (shouldRun && copiedBlk) copiedBlk();
+        };
+        [gGameQueueLock lock];
+        [gGameQueue addObject:[wrapped copy]];
+        *(volatile uint8_t *)(MainImageSlide() + kVA_TickPendingFlag) = 1;
+        [gGameQueueLock unlock];
+
+        if (copiedFallback) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.65 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                BOOL needFallback = NO;
+                [gGameQueueLock lock];
+                if (!ran) { ran = YES; needFallback = YES; }
+                [gGameQueueLock unlock];
+                if (needFallback) copiedFallback();
+            });
+        }
+    } else if (fallbackIfNotInWorld) {
+        fallbackIfNotInWorld();
+    }
+}
+
 // ============================================================================
-// Multi-Slot Save Manager & Per-Slot Identity Isolation (v5.2)
-//
-// Isolated storage root (never wiped):
-//   <AppContainer>/Library/CMProfiles/
-//     ├── manifest.plist          (activeSlotId, slots metadata, lastCommitLog)
-//     ├── mod_prefs.plist         (16 mod toggle bytes, persists across slot switch)
-//     ├── pending.plist           (two-phase next-launch atomic transaction)
-//     └── slots/<slotId>/
-//           ├── Documents/        (GameInfo.xml, .bak, .sync.tmp, obfuscated saves)
-//           ├── LibraryExtra/     (Library/Saves [M3GameInfo.db], Library/Write, Cookies, HTTPStorages, ...)
-//           ├── AppSupport/       (Application Support excluding Updates/Assets)
-//           ├── Preferences/      (all *.plist + cfprefsd domain snapshots)
-//           ├── domains.plist     (all cfprefsd persistent domains)
-//           ├── Caches/           (Caches/Saves unconditionally + <=25MB caches)
-//           └── keychain.plist    (sanitized private Keychain items)
+// Multi-Slot Save Manager & Per-Slot Identity Isolation (v5.2/v5.3)
 // ============================================================================
 
 static NSString *gActiveVirtualIDFV = nil;
@@ -519,38 +787,16 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     [self saveManifest:m];
 }
 
-// ================= Directory Preservation & Size Helpers =================
-
 - (NSSet<NSString *> *)handledOrSystemLibraryNames {
-    // Handled explicitly or must never be touched
-    return [NSSet setWithArray:@[
-        @"CMProfiles",
-        @"Application Support",
-        @"Preferences",
-        @"Caches",
-        @"SplashBoard",
-    ]];
+    return [NSSet setWithArray:@[@"CMProfiles", @"Application Support", @"Preferences", @"Caches", @"SplashBoard"]];
 }
 
 - (NSSet<NSString *> *)preservedAppSupportNames {
-    return [NSSet setWithArray:@[
-        @"Updates",
-        @"Downloads",
-        @"Assets",
-        @"Content",
-        @"com.apple.opengl",
-        @"CrashReporter",
-    ]];
+    return [NSSet setWithArray:@[@"Updates", @"Downloads", @"Assets", @"Content", @"com.apple.opengl", @"CrashReporter"]];
 }
 
 - (NSSet<NSString *> *)preservedCacheNames {
-    return [NSSet setWithArray:@[
-        @"Snapshots",
-        @"com.apple.nsurlsessiond",
-        @"com.apple.dyld",
-        @"com.apple.Metal",
-        @"com.apple.opengl",
-    ]];
+    return [NSSet setWithArray:@[@"Snapshots", @"com.apple.nsurlsessiond", @"com.apple.dyld", @"com.apple.Metal", @"com.apple.opengl"]];
 }
 
 - (uint64_t)sizeOfPath:(NSString *)path limit:(uint64_t)limit {
@@ -578,7 +824,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
 - (NSInteger)copyContentsOfDir:(NSString *)srcDir
                          toDir:(NSString *)dstDir
                      skipNames:(NSSet<NSString *> *)skipNames
-                forceNames:(NSSet<NSString *> *)forceNames
+                    forceNames:(NSSet<NSString *> *)forceNames
                   maxItemBytes:(uint64_t)maxItemBytes {
     NSFileManager *fm = [NSFileManager defaultManager];
     if (![fm fileExistsAtPath:srcDir]) return 0;
@@ -590,14 +836,10 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
         if (skipNames && [skipNames containsObject:name]) continue;
         BOOL forced = (forceNames && [forceNames containsObject:name]);
         NSString *src = [srcDir stringByAppendingPathComponent:name];
-        if (!forced && maxItemBytes > 0 && [self sizeOfPath:src limit:maxItemBytes] > maxItemBytes) {
-            continue;
-        }
+        if (!forced && maxItemBytes > 0 && [self sizeOfPath:src limit:maxItemBytes] > maxItemBytes) continue;
         NSString *dst = [dstDir stringByAppendingPathComponent:name];
         [fm removeItemAtPath:dst error:nil];
-        if ([fm copyItemAtPath:src toPath:dst error:nil]) {
-            copied++;
-        }
+        if ([fm copyItemAtPath:src toPath:dst error:nil]) copied++;
     }
     return copied;
 }
@@ -614,17 +856,11 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
         if (skipNames && [skipNames containsObject:name]) continue;
         BOOL forced = (forceNames && [forceNames containsObject:name]);
         NSString *full = [dir stringByAppendingPathComponent:name];
-        if (!forced && maxItemBytes > 0 && [self sizeOfPath:full limit:maxItemBytes] > maxItemBytes) {
-            continue;
-        }
-        if ([fm removeItemAtPath:full error:nil]) {
-            removed++;
-        }
+        if (!forced && maxItemBytes > 0 && [self sizeOfPath:full limit:maxItemBytes] > maxItemBytes) continue;
+        if ([fm removeItemAtPath:full error:nil]) removed++;
     }
     return removed;
 }
-
-// ================= Keychain Snapshot / Exact Persistent-Ref Wipe / Restore =================
 
 - (NSArray *)allSecClasses {
     return @[
@@ -638,43 +874,23 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
 
 - (NSSet *)allowedKeychainExportKeys {
     return [NSSet setWithArray:@[
-        (__bridge id)kSecClass,
-        (__bridge id)kSecValueData,
-        (__bridge id)kSecAttrAccessible,
-        (__bridge id)kSecAttrLabel,
-        (__bridge id)kSecAttrDescription,
-        (__bridge id)kSecAttrComment,
-        (__bridge id)kSecAttrSynchronizable,
-        (__bridge id)kSecAttrService,
-        (__bridge id)kSecAttrAccount,
-        (__bridge id)kSecAttrGeneric,
-        (__bridge id)kSecAttrServer,
-        (__bridge id)kSecAttrProtocol,
-        (__bridge id)kSecAttrPort,
-        (__bridge id)kSecAttrPath,
-        (__bridge id)kSecAttrAuthenticationType,
-        (__bridge id)kSecAttrSecurityDomain,
-        (__bridge id)kSecAttrApplicationTag,
-        (__bridge id)kSecAttrApplicationLabel,
-        (__bridge id)kSecAttrKeyClass,
-        (__bridge id)kSecAttrKeyType,
-        (__bridge id)kSecAttrKeySizeInBits,
-        (__bridge id)kSecAttrEffectiveKeySize,
-        (__bridge id)kSecAttrCanEncrypt,
-        (__bridge id)kSecAttrCanDecrypt,
-        (__bridge id)kSecAttrCanDerive,
-        (__bridge id)kSecAttrCanSign,
-        (__bridge id)kSecAttrCanVerify,
-        (__bridge id)kSecAttrCanWrap,
-        (__bridge id)kSecAttrCanUnwrap,
+        (__bridge id)kSecClass, (__bridge id)kSecValueData, (__bridge id)kSecAttrAccessible,
+        (__bridge id)kSecAttrLabel, (__bridge id)kSecAttrDescription, (__bridge id)kSecAttrComment,
+        (__bridge id)kSecAttrSynchronizable, (__bridge id)kSecAttrService, (__bridge id)kSecAttrAccount,
+        (__bridge id)kSecAttrGeneric, (__bridge id)kSecAttrServer, (__bridge id)kSecAttrProtocol,
+        (__bridge id)kSecAttrPort, (__bridge id)kSecAttrPath, (__bridge id)kSecAttrAuthenticationType,
+        (__bridge id)kSecAttrSecurityDomain, (__bridge id)kSecAttrApplicationTag,
+        (__bridge id)kSecAttrApplicationLabel, (__bridge id)kSecAttrKeyClass, (__bridge id)kSecAttrKeyType,
+        (__bridge id)kSecAttrKeySizeInBits, (__bridge id)kSecAttrEffectiveKeySize,
+        (__bridge id)kSecAttrCanEncrypt, (__bridge id)kSecAttrCanDecrypt, (__bridge id)kSecAttrCanDerive,
+        (__bridge id)kSecAttrCanSign, (__bridge id)kSecAttrCanVerify,
+        (__bridge id)kSecAttrCanWrap, (__bridge id)kSecAttrCanUnwrap,
     ]];
 }
 
 - (BOOL)isPlistSafeValue:(id)v {
-    return [v isKindOfClass:[NSString class]] ||
-           [v isKindOfClass:[NSData class]] ||
-           [v isKindOfClass:[NSNumber class]] ||
-           [v isKindOfClass:[NSDate class]];
+    return [v isKindOfClass:[NSString class]] || [v isKindOfClass:[NSData class]] ||
+           [v isKindOfClass:[NSNumber class]] || [v isKindOfClass:[NSDate class]];
 }
 
 - (NSArray<NSDictionary *> *)exportKeychainItems {
@@ -698,16 +914,11 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
                     NSMutableDictionary *clean = [NSMutableDictionary dictionary];
                     clean[(__bridge id)kSecClass] = secClass;
                     for (id k in raw) {
-                        if ([allowed containsObject:k]) {
-                            id v = raw[k];
-                            if ([self isPlistSafeValue:v]) {
-                                clean[k] = v;
-                            }
+                        if ([allowed containsObject:k] && [self isPlistSafeValue:raw[k]]) {
+                            clean[k] = raw[k];
                         }
                     }
-                    if (clean.count > 1) {
-                        [exported addObject:clean];
-                    }
+                    if (clean.count > 1) [exported addObject:clean];
                 }
             }
         } else if (result) {
@@ -739,7 +950,6 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
 
 - (NSInteger)clearKeychainWithCount {
     NSInteger deleted = 0;
-    // Pass 1: Exact persistent-ref deletion (works across all access groups & sync modes)
     for (id secClass in [self allSecClasses]) {
         NSDictionary *q = @{
             (__bridge id)kSecClass: secClass,
@@ -752,8 +962,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
             NSArray *refs = CFBridgingRelease(res);
             if ([refs isKindOfClass:[NSArray class]]) {
                 for (id ref in refs) {
-                    NSDictionary *dq = @{ (__bridge id)kSecValuePersistentRef: ref };
-                    if (SecItemDelete((__bridge CFDictionaryRef)dq) == errSecSuccess) {
+                    if (SecItemDelete((__bridge CFDictionaryRef)@{ (__bridge id)kSecValuePersistentRef: ref }) == errSecSuccess) {
                         deleted++;
                     }
                 }
@@ -762,7 +971,6 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
             CFRelease(res);
         }
     }
-    // Pass 2: Class-wide sweep (both local & synchronizable)
     for (id secClass in [self allSecClasses]) {
         SecItemDelete((__bridge CFDictionaryRef)@{ (__bridge id)kSecClass: secClass });
         SecItemDelete((__bridge CFDictionaryRef)@{
@@ -770,7 +978,6 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
             (__bridge id)kSecAttrSynchronizable: (__bridge id)kSecAttrSynchronizableAny,
         });
     }
-    // Pass 3: Explicit Playrix DeviceID keys
     for (NSString *acct in @[@"DeviceID", @"UniqueDeviceIdentifier"]) {
         SecItemDelete((__bridge CFDictionaryRef)@{
             (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
@@ -805,8 +1012,6 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     }
 }
 
-// ================= Full Sandbox Snapshot / Wipe / Restore =================
-
 - (NSArray<NSString *> *)allPreferenceDomainNames {
     NSMutableSet<NSString *> *domains = [NSMutableSet set];
     NSString *bundleId = [[NSBundle mainBundle] bundleIdentifier];
@@ -826,72 +1031,43 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     NSString *finalDir   = [self slotDirForId:slotId];
     NSString *stagingDir = [finalDir stringByAppendingString:@".staging"];
     [fm removeItemAtPath:stagingDir error:nil];
-    if (![fm createDirectoryAtPath:stagingDir withIntermediateDirectories:YES attributes:nil error:nil]) {
-        return NO;
-    }
+    if (![fm createDirectoryAtPath:stagingDir withIntermediateDirectories:YES attributes:nil error:nil]) return NO;
 
     [[NSUserDefaults standardUserDefaults] synchronize];
     CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication);
 
-    // 1. Documents (skip >50MB static downloads folder if any; always backup GameInfo.xml/.bak/obfuscated saves)
     NSSet *forceDocs = [NSSet setWithArray:@[@"GameInfo.xml", @"GameInfo.bak", @"GameInfo.sync.tmp"]];
-    [self copyContentsOfDir:[self documentsDir]
-                      toDir:[stagingDir stringByAppendingPathComponent:@"Documents"]
-                  skipNames:nil
-                 forceNames:forceDocs
-               maxItemBytes:(50ULL * 1024ULL * 1024ULL)];
+    [self copyContentsOfDir:[self documentsDir] toDir:[stagingDir stringByAppendingPathComponent:@"Documents"]
+                  skipNames:nil forceNames:forceDocs maxItemBytes:(50ULL * 1024ULL * 1024ULL)];
 
-    // 2. Library root extras: Saves (M3GameInfo.db!), Write (DeviceID/settings!), Cookies, HTTPStorages, WebKit, etc.
     NSSet *forceLib = [NSSet setWithArray:@[@"Saves", @"Write"]];
-    [self copyContentsOfDir:[self libraryDir]
-                      toDir:[stagingDir stringByAppendingPathComponent:@"LibraryExtra"]
-                  skipNames:[self handledOrSystemLibraryNames]
-                 forceNames:forceLib
-               maxItemBytes:(50ULL * 1024ULL * 1024ULL)];
+    [self copyContentsOfDir:[self libraryDir] toDir:[stagingDir stringByAppendingPathComponent:@"LibraryExtra"]
+                  skipNames:[self handledOrSystemLibraryNames] forceNames:forceLib maxItemBytes:(50ULL * 1024ULL * 1024ULL)];
 
-    // 3. Application Support (preserve Updates / Assets so zero re-download)
-    [self copyContentsOfDir:[self appSupportDir]
-                      toDir:[stagingDir stringByAppendingPathComponent:@"AppSupport"]
-                  skipNames:[self preservedAppSupportNames]
-                 forceNames:nil
-               maxItemBytes:(50ULL * 1024ULL * 1024ULL)];
+    [self copyContentsOfDir:[self appSupportDir] toDir:[stagingDir stringByAppendingPathComponent:@"AppSupport"]
+                  skipNames:[self preservedAppSupportNames] forceNames:nil maxItemBytes:(50ULL * 1024ULL * 1024ULL)];
 
-    // 4. Preferences (.plist files + ALL cfprefsd domains)
-    [self copyContentsOfDir:[self preferencesDir]
-                      toDir:[stagingDir stringByAppendingPathComponent:@"Preferences"]
-                  skipNames:nil
-                 forceNames:nil
-               maxItemBytes:0];
+    [self copyContentsOfDir:[self preferencesDir] toDir:[stagingDir stringByAppendingPathComponent:@"Preferences"]
+                  skipNames:nil forceNames:nil maxItemBytes:0];
     NSMutableDictionary *allDomains = [NSMutableDictionary dictionary];
     for (NSString *domName in [self allPreferenceDomainNames]) {
         NSDictionary *dom = [[NSUserDefaults standardUserDefaults] persistentDomainForName:domName];
-        if ([dom isKindOfClass:[NSDictionary class]] && dom.count > 0) {
-            allDomains[domName] = dom;
-        }
+        if ([dom isKindOfClass:[NSDictionary class]] && dom.count > 0) allDomains[domName] = dom;
     }
     [self writePlist:allDomains toPath:[stagingDir stringByAppendingPathComponent:@"domains.plist"]];
 
-    // 5. Caches (always mirror Caches/Saves unconditionally + small <=25MB caches)
     NSSet *forceCache = [NSSet setWithArray:@[@"Saves"]];
-    [self copyContentsOfDir:[self cachesDir]
-                      toDir:[stagingDir stringByAppendingPathComponent:@"Caches"]
-                  skipNames:[self preservedCacheNames]
-                 forceNames:forceCache
-               maxItemBytes:(25ULL * 1024ULL * 1024ULL)];
+    [self copyContentsOfDir:[self cachesDir] toDir:[stagingDir stringByAppendingPathComponent:@"Caches"]
+                  skipNames:[self preservedCacheNames] forceNames:forceCache maxItemBytes:(25ULL * 1024ULL * 1024ULL)];
 
-    // 6. Keychain
     NSArray<NSDictionary *> *kc = [self exportKeychainItems];
     [self writePlist:kc toPath:[stagingDir stringByAppendingPathComponent:@"keychain.plist"]];
 
-    // Atomic swap staging -> final
     NSString *backupOld = [finalDir stringByAppendingString:@".prev"];
     [fm removeItemAtPath:backupOld error:nil];
     BOOL hadFinal = [fm fileExistsAtPath:finalDir];
-    if (hadFinal) {
-        [fm moveItemAtPath:finalDir toPath:backupOld error:nil];
-    }
-    NSError *mvErr = nil;
-    BOOL ok = [fm moveItemAtPath:stagingDir toPath:finalDir error:&mvErr];
+    if (hadFinal) [fm moveItemAtPath:finalDir toPath:backupOld error:nil];
+    BOOL ok = [fm moveItemAtPath:stagingDir toPath:finalDir error:nil];
     if (ok) {
         if (hadFinal) [fm removeItemAtPath:backupOld error:nil];
     } else if (hadFinal) {
@@ -901,7 +1077,6 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
 }
 
 - (NSString *)wipeLiveSandboxForFreshState {
-    // 1. Wipe ALL cfprefsd domains BEFORE removing files
     NSArray<NSString *> *domains = [self allPreferenceDomainNames];
     for (NSString *domName in domains) {
         [[NSUserDefaults standardUserDefaults] removePersistentDomainForName:domName];
@@ -909,48 +1084,24 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     [[NSUserDefaults standardUserDefaults] synchronize];
     CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication);
 
-    // 2. Wipe Documents (force delete GameInfo files; skip >50MB static downloads folder if any)
     NSSet *forceDocs = [NSSet setWithArray:@[@"GameInfo.xml", @"GameInfo.bak", @"GameInfo.sync.tmp"]];
-    NSInteger cDocs = [self clearContentsOfDir:[self documentsDir]
-                                     skipNames:nil
-                                    forceNames:forceDocs
-                                  maxItemBytes:(50ULL * 1024ULL * 1024ULL)];
+    NSInteger cDocs = [self clearContentsOfDir:[self documentsDir] skipNames:nil forceNames:forceDocs maxItemBytes:(50ULL * 1024ULL * 1024ULL)];
 
-    // 3. Wipe Library root extras (CRITICAL: Library/Saves, Library/Write, Cookies, HTTPStorages, ...)
     NSSet *forceLib = [NSSet setWithArray:@[@"Saves", @"Write"]];
-    NSInteger cLib = [self clearContentsOfDir:[self libraryDir]
-                                    skipNames:[self handledOrSystemLibraryNames]
-                                   forceNames:forceLib
-                                 maxItemBytes:(50ULL * 1024ULL * 1024ULL)];
+    NSInteger cLib = [self clearContentsOfDir:[self libraryDir] skipNames:[self handledOrSystemLibraryNames] forceNames:forceLib maxItemBytes:(50ULL * 1024ULL * 1024ULL)];
 
-    // 4. Wipe Application Support (preserving Updates / Assets!)
-    NSInteger cAppSup = [self clearContentsOfDir:[self appSupportDir]
-                                       skipNames:[self preservedAppSupportNames]
-                                      forceNames:nil
-                                    maxItemBytes:(50ULL * 1024ULL * 1024ULL)];
-
-    // 5. Wipe Preferences files & flush cfprefsd again
-    NSInteger cPrefs = [self clearContentsOfDir:[self preferencesDir]
-                                      skipNames:nil
-                                     forceNames:nil
-                                   maxItemBytes:0];
+    NSInteger cAppSup = [self clearContentsOfDir:[self appSupportDir] skipNames:[self preservedAppSupportNames] forceNames:nil maxItemBytes:(50ULL * 1024ULL * 1024ULL)];
+    NSInteger cPrefs  = [self clearContentsOfDir:[self preferencesDir] skipNames:nil forceNames:nil maxItemBytes:0];
     for (NSString *domName in domains) {
         [[NSUserDefaults standardUserDefaults] removePersistentDomainForName:domName];
     }
     [[NSUserDefaults standardUserDefaults] synchronize];
     CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication);
 
-    // 6. Wipe Caches (unconditionally wipe Caches/Saves + <=25MB caches)
     NSSet *forceCache = [NSSet setWithArray:@[@"Saves"]];
-    NSInteger cCache = [self clearContentsOfDir:[self cachesDir]
-                                      skipNames:[self preservedCacheNames]
-                                     forceNames:forceCache
-                                   maxItemBytes:(25ULL * 1024ULL * 1024ULL)];
-
-    // 7. Wipe tmp
+    NSInteger cCache = [self clearContentsOfDir:[self cachesDir] skipNames:[self preservedCacheNames] forceNames:forceCache maxItemBytes:(25ULL * 1024ULL * 1024ULL)];
     [self clearContentsOfDir:[self tmpDir] skipNames:nil forceNames:nil maxItemBytes:0];
 
-    // 8. Wipe Keychain (exact persistent-ref + class sweep + Playrix DeviceID keys)
     NSInteger cKCDel = [self clearKeychainWithCount];
     NSInteger cKCRem = [self countKeychainItems];
 
@@ -960,54 +1111,25 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
 
 - (void)restoreSlotToLiveSandbox:(NSString *)slotId {
     NSString *slotDir = [self slotDirForId:slotId];
-    NSFileManager *fm = [NSFileManager defaultManager];
-    if (![fm fileExistsAtPath:slotDir]) return;
+    if (![[NSFileManager defaultManager] fileExistsAtPath:slotDir]) return;
 
-    [self copyContentsOfDir:[slotDir stringByAppendingPathComponent:@"Documents"]
-                      toDir:[self documentsDir]
-                  skipNames:nil
-                 forceNames:nil
-               maxItemBytes:0];
-    [self copyContentsOfDir:[slotDir stringByAppendingPathComponent:@"LibraryExtra"]
-                      toDir:[self libraryDir]
-                  skipNames:[self handledOrSystemLibraryNames]
-                 forceNames:nil
-               maxItemBytes:0];
-    [self copyContentsOfDir:[slotDir stringByAppendingPathComponent:@"AppSupport"]
-                      toDir:[self appSupportDir]
-                  skipNames:[self preservedAppSupportNames]
-                 forceNames:nil
-               maxItemBytes:0];
-    [self copyContentsOfDir:[slotDir stringByAppendingPathComponent:@"Preferences"]
-                      toDir:[self preferencesDir]
-                  skipNames:nil
-                 forceNames:nil
-               maxItemBytes:0];
-    [self copyContentsOfDir:[slotDir stringByAppendingPathComponent:@"Caches"]
-                      toDir:[self cachesDir]
-                  skipNames:[self preservedCacheNames]
-                 forceNames:nil
-               maxItemBytes:0];
+    [self copyContentsOfDir:[slotDir stringByAppendingPathComponent:@"Documents"] toDir:[self documentsDir] skipNames:nil forceNames:nil maxItemBytes:0];
+    [self copyContentsOfDir:[slotDir stringByAppendingPathComponent:@"LibraryExtra"] toDir:[self libraryDir] skipNames:[self handledOrSystemLibraryNames] forceNames:nil maxItemBytes:0];
+    [self copyContentsOfDir:[slotDir stringByAppendingPathComponent:@"AppSupport"] toDir:[self appSupportDir] skipNames:[self preservedAppSupportNames] forceNames:nil maxItemBytes:0];
+    [self copyContentsOfDir:[slotDir stringByAppendingPathComponent:@"Preferences"] toDir:[self preferencesDir] skipNames:nil forceNames:nil maxItemBytes:0];
+    [self copyContentsOfDir:[slotDir stringByAppendingPathComponent:@"Caches"] toDir:[self cachesDir] skipNames:[self preservedCacheNames] forceNames:nil maxItemBytes:0];
 
-    // Push all restored domains into cfprefsd memory
     NSDictionary *allDomains = [self readPlistAtPath:[slotDir stringByAppendingPathComponent:@"domains.plist"]];
     if ([allDomains isKindOfClass:[NSDictionary class]] && allDomains.count > 0) {
         for (NSString *domName in allDomains) {
-            NSDictionary *dom = allDomains[domName];
-            if ([dom isKindOfClass:[NSDictionary class]]) {
-                [[NSUserDefaults standardUserDefaults] setPersistentDomain:dom forName:domName];
+            if ([allDomains[domName] isKindOfClass:[NSDictionary class]]) {
+                [[NSUserDefaults standardUserDefaults] setPersistentDomain:allDomains[domName] forName:domName];
             }
         }
     } else {
-        // Backward compatibility with v5.1 slot backup
         NSString *bundleId = [[NSBundle mainBundle] bundleIdentifier];
         if (bundleId.length > 0) {
             NSDictionary *dom = [self readPlistAtPath:[slotDir stringByAppendingPathComponent:@"userdefaults.plist"]];
-            if (![dom isKindOfClass:[NSDictionary class]]) {
-                NSString *plistFile = [[self preferencesDir] stringByAppendingPathComponent:
-                                       [bundleId stringByAppendingString:@".plist"]];
-                dom = [NSDictionary dictionaryWithContentsOfFile:plistFile];
-            }
             if ([dom isKindOfClass:[NSDictionary class]]) {
                 [[NSUserDefaults standardUserDefaults] setPersistentDomain:dom forName:bundleId];
             }
@@ -1017,12 +1139,8 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication);
 
     NSArray *kc = [self readPlistAtPath:[slotDir stringByAppendingPathComponent:@"keychain.plist"]];
-    if ([kc isKindOfClass:[NSArray class]]) {
-        [self restoreKeychainItems:kc];
-    }
+    if ([kc isKindOfClass:[NSArray class]]) [self restoreKeychainItems:kc];
 }
-
-// ================= Constructor-Time Atomic Transaction Commit =================
 
 - (void)bootstrapAndCommitPendingOnLaunch {
     [self profilesRootDir];
@@ -1036,7 +1154,6 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
         NSString *targetName = pending[@"targetName"];
         BOOL isolateGC       = pending[@"isolateGC"] ? [pending[@"isolateGC"] boolValue] : YES;
 
-        // 1. Always snapshot the quiet, resting previous slot first
         BOOL backedUp = [self backupLiveSandboxToSlot:fromId];
         NSString *logMsg = nil;
 
@@ -1050,10 +1167,8 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
             if (!exists) {
                 NSInteger seq = [manifest[@"nextSeq"] integerValue];
                 if (seq < 2) seq = (NSInteger)slots.count + 1;
-                NSString *finalName = (targetName.length > 0)
-                    ? targetName
-                    : [NSString stringWithFormat:@"新进度 #%ld", (long)seq];
-                NSMutableDictionary *ns = [@{
+                NSString *finalName = (targetName.length > 0) ? targetName : [NSString stringWithFormat:@"新进度 #%ld", (long)seq];
+                [slots addObject:[@{
                     @"id": targetId,
                     @"name": finalName,
                     @"isMain": @NO,
@@ -1064,21 +1179,19 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
                     @"coins": @0,
                     @"cash": @0,
                     @"updatedAt": @([[NSDate date] timeIntervalSince1970]),
-                } mutableCopy];
-                [slots addObject:ns];
+                } mutableCopy]];
                 manifest[@"nextSeq"] = @(seq + 1);
             }
             manifest[@"activeSlotId"] = targetId;
             logMsg = [NSString stringWithFormat:@"新开局成功 | %@", wipeStat];
         } else if (backedUp && [action isEqualToString:@"switch"] && targetId.length > 0) {
-            NSString *targetDir = [self slotDirForId:targetId];
-            if ([[NSFileManager defaultManager] fileExistsAtPath:targetDir]) {
+            if ([[NSFileManager defaultManager] fileExistsAtPath:[self slotDirForId:targetId]]) {
                 NSString *wipeStat = [self wipeLiveSandboxForFreshState];
                 [self restoreSlotToLiveSandbox:targetId];
                 manifest[@"activeSlotId"] = targetId;
                 logMsg = [NSString stringWithFormat:@"切档成功 | %@", wipeStat];
             } else {
-                logMsg = @"切档失败: 目标槽位备份目录不存在";
+                logMsg = @"切档失败: 目标槽位备份不存在";
             }
         } else if (backedUp && [action isEqualToString:@"clone"] && targetId.length > 0) {
             NSFileManager *fm = [NSFileManager defaultManager];
@@ -1093,10 +1206,8 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
                 }
                 NSInteger seq = [manifest[@"nextSeq"] integerValue];
                 if (seq < 2) seq = (NSInteger)slots.count + 1;
-                NSString *finalName = (targetName.length > 0)
-                    ? targetName
-                    : [NSString stringWithFormat:@"副本进度 #%ld", (long)seq];
-                NSMutableDictionary *cs = [@{
+                NSString *finalName = (targetName.length > 0) ? targetName : [NSString stringWithFormat:@"副本进度 #%ld", (long)seq];
+                [slots addObject:[@{
                     @"id": targetId,
                     @"name": finalName,
                     @"isMain": @NO,
@@ -1107,13 +1218,12 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
                     @"coins": srcMeta[@"coins"] ?: @0,
                     @"cash":  srcMeta[@"cash"] ?: @0,
                     @"updatedAt": @([[NSDate date] timeIntervalSince1970]),
-                } mutableCopy];
-                [slots addObject:cs];
+                } mutableCopy]];
                 manifest[@"nextSeq"] = @(seq + 1);
                 manifest[@"activeSlotId"] = targetId;
                 logMsg = [NSString stringWithFormat:@"复制副本成功 -> %@", finalName];
             } else {
-                logMsg = @"复制副本失败: 拷贝目录出错";
+                logMsg = @"复制副本失败";
             }
         } else {
             logMsg = [NSString stringWithFormat:@"事务中止: backedUp=%d action=%@", backedUp ? 1 : 0, action ?: @"nil"];
@@ -1126,25 +1236,16 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
         [[NSFileManager defaultManager] removeItemAtPath:[self pendingPath] error:nil];
     }
 
-    // Install per-slot IDFV, IDFA & Game Center isolation hooks BEFORE main()
     NSDictionary *active = [self activeSlotDict];
     NSString *vIDFV = [active[@"virtualIDFV"] isKindOfClass:[NSString class]] ? active[@"virtualIDFV"] : nil;
     NSString *vIDFA = [active[@"virtualIDFA"] isKindOfClass:[NSString class]] ? active[@"virtualIDFA"] : nil;
-    // Backfill virtualIDFA for v5.1 non-main slots if missing
-    if (![active[@"isMain"] boolValue] && vIDFV.length > 0 && vIDFA.length == 0) {
-        vIDFA = vIDFV;
-    }
-    BOOL isoGC = [active[@"isolateGC"] boolValue];
-    CMInstallIdentityHooks(vIDFV, vIDFA, isoGC);
+    if (![active[@"isMain"] boolValue] && vIDFV.length > 0 && vIDFA.length == 0) vIDFA = vIDFV;
+    CMInstallIdentityHooks(vIDFV, vIDFA, [active[@"isolateGC"] boolValue]);
 }
-
-// ================= Runtime Scheduling APIs (100% UIKit-Thread Safe!) =================
 
 - (void)refreshMetaOnlySafe {
     if (CMIsGameLoaded()) {
-        [self updateActiveSlotStatsWithLevel:CMGetLevel()
-                                       coins:CMGetInt("money")
-                                        cash:CMGetInt("moneyCash")];
+        [self updateActiveSlotStatsWithLevel:CMGetLevel() coins:CMGetInt("money") cash:CMGetInt("moneyCash")];
     }
     [[NSUserDefaults standardUserDefaults] synchronize];
     CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication);
@@ -1160,8 +1261,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     NSMutableDictionary *m = [self loadManifest];
     NSInteger seq = [m[@"nextSeq"] integerValue];
     if (seq < 2) seq = (NSInteger)[m[@"slots"] count] + 1;
-    NSString *newId = [NSString stringWithFormat:@"slot_%lld_%ld",
-                       (long long)[[NSDate date] timeIntervalSince1970], (long)seq];
+    NSString *newId = [NSString stringWithFormat:@"slot_%lld_%ld", (long long)[[NSDate date] timeIntervalSince1970], (long)seq];
     NSDictionary *pending = @{
         @"action": @"new",
         @"fromSlotId": m[@"activeSlotId"] ?: @"slot_main",
@@ -1169,8 +1269,8 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
         @"targetName": (name.length > 0 ? name : [NSString stringWithFormat:@"新进度 #%ld", (long)seq]),
         @"isolateGC": @(isolateGC),
     };
-    BOOL ok = [self writePlist:pending toPath:[self pendingPath]];
-    return ok && [[NSFileManager defaultManager] fileExistsAtPath:[self pendingPath]];
+    return [self writePlist:pending toPath:[self pendingPath]] &&
+           [[NSFileManager defaultManager] fileExistsAtPath:[self pendingPath]];
 }
 
 - (BOOL)scheduleSwitchToSlot:(NSString *)targetSlotId {
@@ -1178,17 +1278,15 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     NSMutableDictionary *m = [self loadManifest];
     NSString *curId = m[@"activeSlotId"] ?: @"slot_main";
     if ([curId isEqualToString:targetSlotId]) return NO;
-    if (![[NSFileManager defaultManager] fileExistsAtPath:[self slotDirForId:targetSlotId]]) {
-        return NO;
-    }
+    if (![[NSFileManager defaultManager] fileExistsAtPath:[self slotDirForId:targetSlotId]]) return NO;
     [self refreshMetaOnlySafe];
     NSDictionary *pending = @{
         @"action": @"switch",
         @"fromSlotId": curId,
         @"targetSlotId": targetSlotId,
     };
-    BOOL ok = [self writePlist:pending toPath:[self pendingPath]];
-    return ok && [[NSFileManager defaultManager] fileExistsAtPath:[self pendingPath]];
+    return [self writePlist:pending toPath:[self pendingPath]] &&
+           [[NSFileManager defaultManager] fileExistsAtPath:[self pendingPath]];
 }
 
 - (BOOL)scheduleCloneCurrentWithName:(NSString *)name isolateGC:(BOOL)isolateGC {
@@ -1196,8 +1294,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     NSMutableDictionary *m = [self loadManifest];
     NSInteger seq = [m[@"nextSeq"] integerValue];
     if (seq < 2) seq = (NSInteger)[m[@"slots"] count] + 1;
-    NSString *newId = [NSString stringWithFormat:@"slot_%lld_%ld",
-                       (long long)[[NSDate date] timeIntervalSince1970], (long)seq];
+    NSString *newId = [NSString stringWithFormat:@"slot_%lld_%ld", (long long)[[NSDate date] timeIntervalSince1970], (long)seq];
     NSDictionary *pending = @{
         @"action": @"clone",
         @"fromSlotId": m[@"activeSlotId"] ?: @"slot_main",
@@ -1205,8 +1302,8 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
         @"targetName": (name.length > 0 ? name : [NSString stringWithFormat:@"副本进度 #%ld", (long)seq]),
         @"isolateGC": @(isolateGC),
     };
-    BOOL ok = [self writePlist:pending toPath:[self pendingPath]];
-    return ok && [[NSFileManager defaultManager] fileExistsAtPath:[self pendingPath]];
+    return [self writePlist:pending toPath:[self pendingPath]] &&
+           [[NSFileManager defaultManager] fileExistsAtPath:[self pendingPath]];
 }
 
 - (BOOL)renameSlot:(NSString *)slotId toName:(NSString *)newName {
@@ -1229,9 +1326,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
             BOOL next = ![s[@"isolateGC"] boolValue];
             s[@"isolateGC"] = @(next);
             [self saveManifest:m];
-            if ([slotId isEqualToString:m[@"activeSlotId"]]) {
-                gActiveIsolateGC = next;
-            }
+            if ([slotId isEqualToString:m[@"activeSlotId"]]) gActiveIsolateGC = next;
             return YES;
         }
     }
@@ -1244,10 +1339,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     NSMutableArray *slots = m[@"slots"];
     NSInteger foundIdx = NSNotFound;
     for (NSInteger i = 0; i < (NSInteger)slots.count; i++) {
-        if ([slots[i][@"id"] isEqualToString:slotId]) {
-            foundIdx = i;
-            break;
-        }
+        if ([slots[i][@"id"] isEqualToString:slotId]) { foundIdx = i; break; }
     }
     if (foundIdx == NSNotFound) return NO;
     [slots removeObjectAtIndex:foundIdx];
@@ -1260,7 +1352,6 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
 
 // ============================================================================
 // Floating Overlay UI (Stealth ObjC class name: CMOverlayController)
-// Long-press MOD button -> hide completely; 3-finger tap anywhere -> toggle show/hide
 // ============================================================================
 
 @interface CMOverlayController : NSObject <UITextFieldDelegate, UIGestureRecognizerDelegate>
@@ -1301,8 +1392,6 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     return inst;
 }
 
-// ================= Independent Mod Preferences (Survives Slot Switch!) =================
-
 - (NSString *)defaultsKeyForFlag:(NSInteger)idx {
     return [NSString stringWithFormat:@"cm_v50_flag_%ld", (long)idx];
 }
@@ -1317,9 +1406,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
                                                               options:NSPropertyListMutableContainersAndLeaves
                                                                format:NULL
                                                                 error:nil];
-        if ([parsed isKindOfClass:[NSMutableDictionary class]]) {
-            dict = parsed;
-        }
+        if ([parsed isKindOfClass:[NSMutableDictionary class]]) dict = parsed;
     }
     if (!dict) {
         dict = [NSMutableDictionary dictionary];
@@ -1340,9 +1427,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
                                                               format:NSPropertyListBinaryFormat_v1_0
                                                              options:0
                                                                error:nil];
-    if (data) {
-        [data writeToFile:[[CMProfileManager shared] modPrefsPath] atomically:YES];
-    }
+    if (data) [data writeToFile:[[CMProfileManager shared] modPrefsPath] atomically:YES];
 }
 
 - (void)setFlagByte:(NSInteger)idx value:(uint8_t)val persist:(BOOL)persist {
@@ -1352,6 +1437,15 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
         NSMutableDictionary *prefs = [self loadModPrefs];
         prefs[[self defaultsKeyForFlag:idx]] = @(val);
         [self saveModPrefs:prefs];
+    }
+}
+
+- (void)syncSwitchUIForFlag:(NSInteger)idx on:(BOOL)on {
+    for (UISwitch *sw in self.switches) {
+        if (sw.tag == idx) {
+            [sw setOn:on animated:YES];
+            break;
+        }
     }
 }
 
@@ -1373,8 +1467,6 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
         [self setFlagByte:i value:v persist:NO];
     }
 }
-
-// ================= Window / Alert Helpers =================
 
 - (UIWindow *)activeKeyWindow {
     if (@available(iOS 13.0, *)) {
@@ -1398,9 +1490,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
 - (UIViewController *)topViewController {
     UIWindow *win = [self activeKeyWindow];
     UIViewController *vc = win.rootViewController;
-    while (vc.presentedViewController) {
-        vc = vc.presentedViewController;
-    }
+    while (vc.presentedViewController) vc = vc.presentedViewController;
     return vc;
 }
 
@@ -1413,9 +1503,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
         UIWindow *win = [self activeKeyWindow];
         if (!win) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
-                           dispatch_get_main_queue(), ^{
-                [self installOverlay];
-            });
+                           dispatch_get_main_queue(), ^{ [self installOverlay]; });
             return;
         }
         if (self.floatButton.superview) return;
@@ -1490,7 +1578,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     [panel addSubview:header];
 
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(14, 9, w - 92, 22)];
-    title.text = @"Township 41.0.0 v5.2 多档防封";
+    title.text = @"Township 41.0.0 v5.3 真同步版";
     title.textColor = [UIColor whiteColor];
     title.font = [UIFont boldSystemFontOfSize:14.0];
     [header addSubview:title];
@@ -1536,15 +1624,15 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     scroll.alwaysBounceVertical = YES;
 
     NSArray<NSDictionary *> *toggleDefs = @[
-        @{@"t": @"防封 0 消耗模式 (强烈推荐)",    @"d": @"开:花钱不扣不暴涨 / 关:花钱反加",       @"i": @(kFlagSafeZeroSpend), @"hi": @1},
+        @{@"t": @"防封 0 消耗模式 (强烈推荐)",    @"d": @"开:花钱顶栏0扣不暴涨 / 关:花钱反加",    @"i": @(kFlagSafeZeroSpend), @"hi": @1},
         @{@"t": @"深度防封禁护盾 (31处拦截)",     @"d": @"反作弊/CWv2/上报/封号/包名伪装常驻",    @"i": @(kFlagBypassAC),      @"hi": @1},
-        @{@"t": @"无视余额 0 元购 / 免费秒加速",  @"d": @"虚标余额秒建筑火车商店，不污染存档",    @"i": @(kFlagFreeShop),      @"hi": @2},
+        @{@"t": @"无视余额 0 元购 / 免费秒加速",  @"d": @"开启自动联动0消耗，秒买秒加速不扣钱",    @"i": @(kFlagFreeShop),      @"hi": @2},
         @{@"t": @"三消无限步数 (绝不卡结算)",     @"d": @"走棋不扣剩余步数，通关正常结算奖励",    @"i": @(kFlagInfMoves),      @"hi": @2},
         @{@"t": @"三消局内道具无限免费",          @"d": @"锤子/手套/十字锤/大锤 0个也能无限点",   @"i": @(kFlagFreeBoosters),  @"hi": @2},
         @{@"t": @"三消/小游戏体力不减",           @"d": @"消耗生命时不扣减 (无限体力)",           @"i": @(kFlagInfLives),      @"hi": @0},
         @{@"t": @"探险活动无限能量 (0能畅通)",    @"d": @"砍树清障碍不扣能量，0能量照常砍",       @"i": @(kFlagInfExpEnergy),  @"hi": @2},
-        @{@"t": @"绿钞免扣 / 反加 (Cash)",        @"d": @"随顶部模式切换 0 消耗或反加",           @"i": @(kFlagSpendCash),     @"hi": @0},
-        @{@"t": @"金币免扣 / 反加 (Coins)",       @"d": @"随顶部模式切换 0 消耗或反加",           @"i": @(kFlagSpendCoins),    @"hi": @0},
+        @{@"t": @"绿钞免扣 / 反加 (顶栏同步)",    @"d": @"随顶部模式 0 消耗或反加，顶栏实时同步", @"i": @(kFlagSpendCash),     @"hi": @0},
+        @{@"t": @"金币免扣 / 反加 (顶栏同步)",    @"d": @"随顶部模式 0 消耗或反加，顶栏实时同步", @"i": @(kFlagSpendCoins),    @"hi": @0},
         @{@"t": @"活动/赛舟/通行证币免扣/反加",   @"d": @"Event / Regata / SP 同步受控",          @"i": @(kFlagSpendEvent),    @"hi": @0},
         @{@"t": @"仓库商品消耗不减",              @"d": @"农作物/工厂产品只增不减",               @"i": @(kFlagBarnProdNoDec), @"hi": @0},
         @{@"t": @"建筑与扩地材料不减",            @"d": @"砖/玻璃/板/钉/锤/斧/镐等不扣",          @"i": @(kFlagBarnMatNoDec),  @"hi": @0},
@@ -1559,24 +1647,18 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
         NSInteger idx = [def[@"i"] integerValue];
         NSInteger hi  = [def[@"hi"] integerValue];
         UIView *row = [[UIView alloc] initWithFrame:CGRectMake(14, rowY, w - 28, 46)];
-        if (hi == 1) {
-            row.backgroundColor = [UIColor colorWithRed:0.10 green:0.20 blue:0.16 alpha:1.0];
-        } else if (hi == 2) {
-            row.backgroundColor = [UIColor colorWithRed:0.12 green:0.16 blue:0.24 alpha:1.0];
-        } else {
-            row.backgroundColor = [UIColor colorWithWhite:0.14 alpha:1.0];
-        }
+        row.backgroundColor = (hi == 1)
+            ? [UIColor colorWithRed:0.10 green:0.20 blue:0.16 alpha:1.0]
+            : (hi == 2) ? [UIColor colorWithRed:0.12 green:0.16 blue:0.24 alpha:1.0]
+                        : [UIColor colorWithWhite:0.14 alpha:1.0];
         row.layer.cornerRadius = 8;
 
         UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(10, 5, w - 98, 20)];
         lbl.text = def[@"t"];
-        if (hi == 1) {
-            lbl.textColor = [UIColor colorWithRed:0.55 green:0.98 blue:0.72 alpha:1.0];
-        } else if (hi == 2) {
-            lbl.textColor = [UIColor colorWithRed:0.65 green:0.88 blue:1.00 alpha:1.0];
-        } else {
-            lbl.textColor = [UIColor whiteColor];
-        }
+        lbl.textColor = (hi == 1)
+            ? [UIColor colorWithRed:0.55 green:0.98 blue:0.72 alpha:1.0]
+            : (hi == 2) ? [UIColor colorWithRed:0.65 green:0.88 blue:1.00 alpha:1.0]
+                        : [UIColor whiteColor];
         lbl.font = [UIFont boldSystemFontOfSize:13];
         [row addSubview:lbl];
 
@@ -1696,9 +1778,9 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     UIColor *teal   = [UIColor colorWithRed:0.12 green:0.54 blue:0.62 alpha:1.0];
     UIColor *rose   = [UIColor colorWithRed:0.72 green:0.24 blue:0.36 alpha:1.0];
     NSArray<NSDictionary *> *grid = @[
-        @{@"t": @"Coins (金币)",           @"s": @"onCoins",      @"c": amber},
-        @{@"t": @"Cash (绿钞·自动平账)",    @"s": @"onCash",       @"c": green},
-        @{@"t": @"Exp (经验·自动校验)",     @"s": @"onExp",        @"c": blue},
+        @{@"t": @"Coins (金币·顶栏直刷)",   @"s": @"onCoins",      @"c": amber},
+        @{@"t": @"Cash (绿钞·直刷平账)",    @"s": @"onCash",       @"c": green},
+        @{@"t": @"Exp (经验·直接升级)",     @"s": @"onExp",        @"c": blue},
         @{@"t": @"EventCash (活动币)",     @"s": @"onEventCash",  @"c": blue},
         @{@"t": @"Regata (赛舟币)",        @"s": @"onRegataCash", @"c": blue},
         @{@"t": @"SPCash (通行证币)",      @"s": @"onSPCash",     @"c": blue},
@@ -1721,7 +1803,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     ck.layer.cornerRadius = 6;
     ck.autocorrectionType = UITextAutocorrectionTypeNo;
     ck.autocapitalizationType = UITextAutocapitalizationTypeNone;
-    ck.text = @"brickCounter";
+    ck.text = @"Brick";
     ck.delegate = self;
     ck.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 8, 28)];
     ck.leftViewMode = UITextFieldViewModeAlways;
@@ -1746,7 +1828,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     self.resourcesPage = rp;
     [panel addSubview:rp];
 
-    // ================= Page 3: Scrollable Anti-Ban Sanitizer & Complete Supply Kits =================
+    // ================= Page 3: Scrollable Anti-Ban Sanitizer & Verified Supply Kits =================
     UIView *kp = [[UIView alloc] initWithFrame:pageFrame];
     kp.hidden = YES;
 
@@ -1755,7 +1837,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     kScroll.alwaysBounceVertical = YES;
 
     UILabel *kHint = [[UILabel alloc] initWithFrame:CGRectMake(14, 2, w - 28, 34)];
-    kHint.text = @"长按悬浮球或点右上「隐身」可隐藏菜单，三指轻点屏幕随时唤出";
+    kHint.text = @"已升级游戏线程原生发放与真实材料表，点完主界面和仓库立即生效";
     kHint.textColor = [UIColor colorWithWhite:0.78 alpha:1.0];
     kHint.font = [UIFont systemFontOfSize:11];
     kHint.numberOfLines = 2;
@@ -1763,15 +1845,16 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
 
     NSArray<NSDictionary *> *kits = @[
         @{@"t": @"一键官方级深度洗白 (清29键+7影子+GHash)",  @"s": @"onKitCleanBan",   @"c": [UIColor colorWithRed:0.10 green:0.62 blue:0.42 alpha:1.0]},
+        @{@"t": @"全仓库真实材料/建材/工具/矿具 各+100 (真表)", @"s": @"onKitAllRealMats",@"c": [UIColor colorWithRed:0.12 green:0.52 blue:0.86 alpha:1.0]},
         @{@"t": @"防封安全富豪包 (金币+200K & 绿钞+10K)",    @"s": @"onKitRich",       @"c": amber},
-        @{@"t": @"仓库升级三件套 +100 (钉/锤/红油漆)",       @"s": @"onKitBarnUp",     @"c": green},
-        @{@"t": @"社区建材三件套 +100 (砖/玻璃/水泥板)",     @"s": @"onKitCommunity",  @"c": [UIColor colorWithRed:0.64 green:0.34 blue:0.18 alpha:1.0]},
-        @{@"t": @"矿山工具三件套 +100 (矿镐/炸药/TNT)",      @"s": @"onKitMine",       @"c": [UIColor colorWithRed:0.45 green:0.35 blue:0.22 alpha:1.0]},
-        @{@"t": @"扩地与高级工具 +100 (斧/锯/铲/电钻/风镐)", @"s": @"onKitExpand",     @"c": teal},
-        @{@"t": @"三消全套开局+局内道具 +50 (锤/手套/炸弹)", @"s": @"onKitM3Boosts",   @"c": purple},
-        @{@"t": @"探险能量 +500 & 三消体力 +50",             @"s": @"onKitEnergyLife", @"c": rose},
-        @{@"t": @"全套金属锭 +100 (铜/银/金/白金·自动校验)", @"s": @"onKitBullions",   @"c": blue},
-        @{@"t": @"四叶草/宝石/礼券 +100 & 活动币各 +50K",    @"s": @"onKitEvents",     @"c": [UIColor colorWithRed:0.28 green:0.42 blue:0.72 alpha:1.0]},
+        @{@"t": @"仓库升级三件套 +100 (nailMat/hammer/paint)", @"s": @"onKitBarnUp",  @"c": green},
+        @{@"t": @"社区建材三件套 +100 (Brick/Glass/Plita)",   @"s": @"onKitCommunity",  @"c": [UIColor colorWithRed:0.64 green:0.34 blue:0.18 alpha:1.0]},
+        @{@"t": @"矿山工具三件套 +100 (pick/axe/TNT/炸药)",   @"s": @"onKitMine",       @"c": [UIColor colorWithRed:0.45 green:0.35 blue:0.22 alpha:1.0]},
+        @{@"t": @"扩地与高级工具 +100 (m1~m3/drill/saw/镐)",  @"s": @"onKitExpand",     @"c": teal},
+        @{@"t": @"三消全套开局+局内道具 +50 (锤/手套/炸弹)",   @"s": @"onKitM3Boosts",   @"c": purple},
+        @{@"t": @"探险能量 +500 & 三消体力 +50",              @"s": @"onKitEnergyLife", @"c": rose},
+        @{@"t": @"全套金属锭 +100 (铜/银/金/白金·自动校验)",   @"s": @"onKitBullions",   @"c": blue},
+        @{@"t": @"四叶草/宝石/礼券 +100 & 活动币各 +50K",     @"s": @"onKitEvents",     @"c": [UIColor colorWithRed:0.28 green:0.42 blue:0.72 alpha:1.0]},
     ];
     CGFloat ky = 40;
     for (NSDictionary *k in kits) {
@@ -1799,12 +1882,11 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     [panel addSubview:sp];
     [self rebuildSavesPage];
 
-    // Bottom Toast bar
     UILabel *toast = [[UILabel alloc] initWithFrame:CGRectMake(12, h - 24, w - 24, 18)];
     toast.textColor = [UIColor colorWithRed:1.0 green:0.86 blue:0.40 alpha:1.0];
     toast.font = [UIFont monospacedSystemFontOfSize:10.5 weight:UIFontWeightMedium];
     toast.textAlignment = NSTextAlignmentCenter;
-    toast.text = @"v5.2 Ready | 全沙盒隔离新开局 + 长按隐身/三指唤出";
+    toast.text = @"v5.3 Ready | 游戏线程原生直刷 + 真实材料表 + 多档切换";
     self.toastLabel = toast;
     [panel addSubview:toast];
 
@@ -1831,9 +1913,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
 - (void)rebuildSavesPage {
     UIScrollView *sScroll = self.savesScroll;
     if (!sScroll) return;
-    for (UIView *sub in [sScroll.subviews copy]) {
-        [sub removeFromSuperview];
-    }
+    for (UIView *sub in [sScroll.subviews copy]) [sub removeFromSuperview];
 
     CGFloat w = sScroll.bounds.size.width;
     CGFloat halfW = (w - 28 - 8) / 2.0;
@@ -1841,14 +1921,11 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
 
     CMProfileManager *pm = [CMProfileManager shared];
     if (CMIsGameLoaded()) {
-        [pm updateActiveSlotStatsWithLevel:CMGetLevel()
-                                     coins:CMGetInt("money")
-                                      cash:CMGetInt("moneyCash")];
+        [pm updateActiveSlotStatsWithLevel:CMGetLevel() coins:CMGetInt("money") cash:CMGetInt("moneyCash")];
     }
     NSDictionary *active = [pm activeSlotDict];
     NSString *activeId = active[@"id"] ?: @"slot_main";
 
-    // Active Slot Banner Card + Last Commit Receipt
     UIView *banner = [[UIView alloc] initWithFrame:CGRectMake(14, y, w - 28, 70)];
     banner.backgroundColor = [UIColor colorWithRed:0.10 green:0.22 blue:0.18 alpha:1.0];
     banner.layer.cornerRadius = 9;
@@ -1866,11 +1943,12 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     [banner addSubview:bTitle];
 
     UILabel *bSub = [[UILabel alloc] initWithFrame:CGRectMake(10, 26, w - 48, 17)];
-    int32_t curLvl = CMIsGameLoaded() ? CMGetLevel() : [active[@"level"] intValue];
+    int32_t curLvl   = CMIsGameLoaded() ? CMGetLevel() : [active[@"level"] intValue];
     int64_t curCoins = CMIsGameLoaded() ? CMGetInt("money") : [active[@"coins"] longLongValue];
     int64_t curCash  = CMIsGameLoaded() ? CMGetInt("moneyCash") : [active[@"cash"] longLongValue];
-    bSub.text = [NSString stringWithFormat:@"Lv.%d  金币:%@  绿钞:%@",
-                 curLvl, [self formatShortNumber:curCoins], [self formatShortNumber:curCash]];
+    bSub.text = [NSString stringWithFormat:@"Lv.%d  金币:%@  绿钞:%@  (泵:%u)",
+                 curLvl, [self formatShortNumber:curCoins], [self formatShortNumber:curCash],
+                 (unsigned)(gGameThreadTickCount > 0 ? 1 : 0)];
     bSub.textColor = [UIColor colorWithWhite:0.88 alpha:1.0];
     bSub.font = [UIFont monospacedSystemFontOfSize:11.0 weight:UIFontWeightRegular];
     self.activeSlotSummaryLabel = bSub;
@@ -1887,7 +1965,6 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     [sScroll addSubview:banner];
     y += 76;
 
-    // Primary Action Row: New Game + Clone Current
     [sScroll addSubview:[self makeButtonWithFrame:CGRectMake(14, y, halfW, 36)
                                             title:@"+ 开启全新进度 (新开局)"
                                             color:[UIColor colorWithRed:0.12 green:0.54 blue:0.90 alpha:1.0]
@@ -1898,7 +1975,6 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
                                            action:@selector(onCloneCurrentTap)]];
     y += 42;
 
-    // Default Isolation Toggle Row
     UIView *isoRow = [[UIView alloc] initWithFrame:CGRectMake(14, y, w - 28, 38)];
     isoRow.backgroundColor = [UIColor colorWithWhite:0.14 alpha:1.0];
     isoRow.layer.cornerRadius = 8;
@@ -1918,17 +1994,14 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     [sScroll addSubview:isoRow];
     y += 44;
 
-    // Section Label
     NSArray<NSDictionary *> *slots = [pm allSlots];
     UILabel *secLbl = [[UILabel alloc] initWithFrame:CGRectMake(14, y, w - 28, 18)];
-    secLbl.text = [NSString stringWithFormat:@"所有存档槽位 (%lu) · 全沙盒独立 · 保留热更包：",
-                   (unsigned long)slots.count];
+    secLbl.text = [NSString stringWithFormat:@"所有存档槽位 (%lu) · 全沙盒独立 · 保留热更包：", (unsigned long)slots.count];
     secLbl.textColor = [UIColor colorWithWhite:0.70 alpha:1.0];
     secLbl.font = [UIFont boldSystemFontOfSize:11];
     [sScroll addSubview:secLbl];
     y += 22;
 
-    // Slot Cards
     for (NSInteger i = 0; i < (NSInteger)slots.count; i++) {
         NSDictionary *slot = slots[i];
         NSString *sid = slot[@"id"];
@@ -1949,9 +2022,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
                         slot[@"name"] ?: sid,
                         isCurrent ? @"  [使用中]" : @"",
                         slotMain ? @"• 原机" : (slotGC ? @"• 新机隔GC" : @"• 新机")];
-        nameLbl.textColor = isCurrent
-            ? [UIColor colorWithRed:0.58 green:0.90 blue:1.0 alpha:1.0]
-            : [UIColor whiteColor];
+        nameLbl.textColor = isCurrent ? [UIColor colorWithRed:0.58 green:0.90 blue:1.0 alpha:1.0] : [UIColor whiteColor];
         nameLbl.font = [UIFont boldSystemFontOfSize:12.5];
         [card addSubview:nameLbl];
 
@@ -1965,9 +2036,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
         metaLbl.font = [UIFont monospacedSystemFontOfSize:10.0 weight:UIFontWeightRegular];
         [card addSubview:metaLbl];
 
-        CGFloat bx = 10;
-        CGFloat by = 41;
-        CGFloat bh = 25;
+        CGFloat bx = 10, by = 41, bh = 25;
         if (isCurrent) {
             UIButton *bkBtn = [self makeButtonWithFrame:CGRectMake(bx, by, 86, bh)
                                                   title:@"立即备份"
@@ -2026,9 +2095,23 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     sScroll.contentSize = CGSizeMake(w, y + 6);
 }
 
-- (void)performCleanRestartWithMessage:(NSString *)msg {
+- (void)performSaveAndCleanRestartWithMessage:(NSString *)msg {
     [self showToast:msg];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)),
+    // Queue native SaveGame on real game thread so latest changes flush cleanly before _exit(0);
+    // 1.0s fallback ensures exit even if still on title/loading screen.
+    CMEnqueueOnGameThread(^{
+        CMNativeSaveGameOnGameThread();
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            _exit(0);
+        });
+    }, ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.40 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            _exit(0);
+        });
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.1 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         _exit(0);
     });
@@ -2047,7 +2130,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
 
     UIAlertController *ac = [UIAlertController
         alertControllerWithTitle:@"开启全新进度 (新开局)"
-                         message:@"系统会完整归档当前旧进度（Documents + Library/Saves + Library/Write + Keychain），并彻底清空进入 Lv.1 全新教程！\n确认后游戏将退出，重新点开图标即进入新进度。"
+                         message:@"系统会先将当前进度原生落盘并完整归档，再清空全沙盒进入 Lv.1 全新教程！\n确认后将退出，重新点开图标即进入新进度。"
                   preferredStyle:UIAlertControllerStyleAlert];
     [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
         tf.placeholder = defaultName;
@@ -2059,9 +2142,8 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
                                          handler:^(UIAlertAction * _Nonnull action) {
         NSString *name = [ac.textFields.firstObject.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
         if (name.length == 0) name = defaultName;
-        BOOL ok = [pm scheduleNewGameWithName:name isolateGC:[pm defaultIsolateGC]];
-        if (ok) {
-            [self performCleanRestartWithMessage:@"指令已落盘！正在退出，请重开游戏进入 Lv.1 新进度"];
+        if ([pm scheduleNewGameWithName:name isolateGC:[pm defaultIsolateGC]]) {
+            [self performSaveAndCleanRestartWithMessage:@"指令已落盘！正在保存并退出，请重开游戏"];
         } else {
             [self showToast:@"写入切换指令失败，请检查存储空间"];
         }
@@ -2089,9 +2171,8 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
                                          handler:^(UIAlertAction * _Nonnull action) {
         NSString *name = [ac.textFields.firstObject.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
         if (name.length == 0) name = defaultName;
-        BOOL ok = [pm scheduleCloneCurrentWithName:name isolateGC:[pm defaultIsolateGC]];
-        if (ok) {
-            [self performCleanRestartWithMessage:@"副本指令已落盘！重开游戏即进入副本"];
+        if ([pm scheduleCloneCurrentWithName:name isolateGC:[pm defaultIsolateGC]]) {
+            [self performSaveAndCleanRestartWithMessage:@"副本指令已落盘！正在保存并退出"];
         } else {
             [self showToast:@"复制存档失败"];
         }
@@ -2109,15 +2190,14 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
 
     UIAlertController *ac = [UIAlertController
         alertControllerWithTitle:[NSString stringWithFormat:@"切换到「%@」", tname]
-                         message:@"系统将先自动备份当前进度，再完整还原目标存档。\n确认后游戏将自动退出，重新点击桌面图标即进入目标进度。"
+                         message:@"系统将先原生落盘并保存当前进度，再完整还原目标存档。\n确认后游戏将自动退出，重新点击桌面图标即进入目标进度。"
                   preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [ac addAction:[UIAlertAction actionWithTitle:@"保存并切换"
                                            style:UIAlertActionStyleDefault
                                          handler:^(UIAlertAction * _Nonnull action) {
-        BOOL ok = [pm scheduleSwitchToSlot:tid];
-        if (ok) {
-            [self performCleanRestartWithMessage:[NSString stringWithFormat:@"已安排切换至「%@」，重开即生效", tname]];
+        if ([pm scheduleSwitchToSlot:tid]) {
+            [self performSaveAndCleanRestartWithMessage:[NSString stringWithFormat:@"已安排切换至「%@」，重开生效", tname]];
         } else {
             [self showToast:@"目标槽位尚未有备份文件，无法切换"];
         }
@@ -2128,9 +2208,18 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
 - (void)onBackupCurrentSlotTap:(UIButton *)sender {
     CMProfileManager *pm = [CMProfileManager shared];
     NSString *aid = [pm activeSlotId];
-    BOOL ok = [pm backupCurrentLiveStateToSlot:aid];
-    [self rebuildSavesPage];
-    [self showToast:ok ? @"当前进度已快照备份成功" : @"备份失败，请稍后重试"];
+    CMEnqueueOnGameThread(^{
+        CMNativeSaveGameOnGameThread();
+        dispatch_async(dispatch_get_main_queue(), ^{
+            BOOL ok = [pm backupCurrentLiveStateToSlot:aid];
+            [self rebuildSavesPage];
+            [self showToast:ok ? @"当前进度已原生落盘并快照备份成功" : @"备份失败，请稍后重试"];
+        });
+    }, ^{
+        BOOL ok = [pm backupCurrentLiveStateToSlot:aid];
+        [self rebuildSavesPage];
+        [self showToast:ok ? @"当前进度已快照备份成功" : @"备份失败，请稍后重试"];
+    });
 }
 
 - (void)onRenameSlotTap:(UIButton *)sender {
@@ -2141,12 +2230,8 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     NSString *sid = slot[@"id"];
     NSString *oldName = slot[@"name"] ?: sid;
 
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"重命名存档"
-                                                                message:nil
-                                                         preferredStyle:UIAlertControllerStyleAlert];
-    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.text = oldName;
-    }];
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"重命名存档" message:nil preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) { tf.text = oldName; }];
     [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [ac addAction:[UIAlertAction actionWithTitle:@"保存"
                                            style:UIAlertActionStyleDefault
@@ -2164,8 +2249,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     CMProfileManager *pm = [CMProfileManager shared];
     NSArray<NSDictionary *> *slots = [pm allSlots];
     if (sender.tag < 0 || sender.tag >= (NSInteger)slots.count) return;
-    NSString *sid = slots[sender.tag][@"id"];
-    [pm toggleIsolateGCForSlot:sid];
+    [pm toggleIsolateGCForSlot:slots[sender.tag][@"id"]];
     [self rebuildSavesPage];
     [self showToast:@"已切换该槽位 GameCenter 隔离 (重启后完全生效)"];
 }
@@ -2208,9 +2292,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
 }
 
 - (void)handleButtonLongPress:(UILongPressGestureRecognizer *)lp {
-    if (lp.state == UIGestureRecognizerStateBegan) {
-        [self enterStealthHide];
-    }
+    if (lp.state == UIGestureRecognizerStateBegan) [self enterStealthHide];
 }
 
 - (void)onThreeFingerTap {
@@ -2244,7 +2326,18 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     if (sw.tag == kFlagSafeZeroSpend) {
         [self showToast:sw.isOn ? @"已切回【防封 0 消耗模式】" : @"已切为【消费反加模式】"];
     } else if (sw.tag == kFlagFreeShop) {
-        [self showToast:sw.isOn ? @"0元购已开 (不改存档·建议配0消耗)" : @"0元购已关 (恢复显示真实余额)"];
+        if (sw.isOn) {
+            // Auto-link Safe Zero-Spend + Coins/Cash No-Decrease so spending never goes negative!
+            [self setFlagByte:kFlagSafeZeroSpend value:1 persist:YES];
+            [self setFlagByte:kFlagSpendCash     value:1 persist:YES];
+            [self setFlagByte:kFlagSpendCoins    value:1 persist:YES];
+            [self syncSwitchUIForFlag:kFlagSafeZeroSpend on:YES];
+            [self syncSwitchUIForFlag:kFlagSpendCash     on:YES];
+            [self syncSwitchUIForFlag:kFlagSpendCoins    on:YES];
+            [self showToast:@"0元购已开 (已自动联动开启防封0消耗+免扣)"];
+        } else {
+            [self showToast:@"0元购已关 (恢复真实余额检查)"];
+        }
     } else {
         [self showToast:[NSString stringWithFormat:@"Toggle #%ld -> %@", (long)sw.tag, sw.isOn ? @"ON" : @"OFF"]];
     }
@@ -2316,11 +2409,8 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     if (self.panelVisible) {
         [self.panelView.superview bringSubviewToFront:self.panelView];
         [self.floatButton.superview bringSubviewToFront:self.floatButton];
-        if (self.tabControl.selectedSegmentIndex == 1) {
-            [self refreshStatus];
-        } else if (self.tabControl.selectedSegmentIndex == 3) {
-            [self rebuildSavesPage];
-        }
+        if (self.tabControl.selectedSegmentIndex == 1) [self refreshStatus];
+        else if (self.tabControl.selectedSegmentIndex == 3) [self rebuildSavesPage];
     } else {
         [self.amountField resignFirstResponder];
         [self.customKeyField resignFirstResponder];
@@ -2339,8 +2429,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
         CGFloat targetX = (v.center.x < sv.bounds.size.width * 0.5)
             ? (margin + v.bounds.size.width * 0.5)
             : (sv.bounds.size.width - margin - v.bounds.size.width * 0.5);
-        CGFloat minY = 50.0, maxY = sv.bounds.size.height - 50.0;
-        CGFloat clampedY = MAX(minY, MIN(maxY, v.center.y));
+        CGFloat clampedY = MAX(50.0, MIN(sv.bounds.size.height - 50.0, v.center.y));
         [UIView animateWithDuration:0.2 animations:^{
             v.center = CGPointMake(targetX, clampedY);
         }];
@@ -2362,15 +2451,33 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     }
 }
 
+// ================= Native Game-Thread Resource Edits =================
+
 - (void)applyKey:(const char *)key label:(NSString *)label {
-    int64_t next = CMApplyValue(key, [self inputAmount], [self isSetMode]);
-    [self refreshStatus];
-    [self showToast:[NSString stringWithFormat:@"%@ -> %lld", label, next]];
+    NSString *keyStr = [NSString stringWithUTF8String:key];
+    int64_t amt = [self inputAmount];
+    BOOL setMode = [self isSetMode];
+    CMEnqueueOnGameThread(^{
+        int64_t next = CMNativeApplyGenericKeyOnGameThread(keyStr.UTF8String, amt, setMode);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self refreshStatus];
+            [self showToast:[NSString stringWithFormat:@"%@ -> %lld (顶栏已同步)", label, next]];
+        });
+    }, ^{
+        int64_t cur = CMGetInt(keyStr.UTF8String);
+        int64_t next = setMode ? amt : (cur + amt);
+        if (next < 0) next = 0;
+        CMSetInt(keyStr.UTF8String, next);
+        CMSyncShadowIfNeeded(keyStr.UTF8String, next);
+        if (strcmp(keyStr.UTF8String, "moneyCash") == 0) CMRebalanceCashLedger(next);
+        [self refreshStatus];
+        [self showToast:[NSString stringWithFormat:@"%@ -> %lld (未进城·进城后生效)", label, next]];
+    });
 }
 
 - (void)onCoins      { [self applyKey:"money"      label:@"Coins"]; }
 - (void)onCash       { [self applyKey:"moneyCash"  label:@"Cash (GHash+账本OK)"]; }
-- (void)onExp        { [self applyKey:"experience" label:@"Exp (sexpx已同步)"]; }
+- (void)onExp        { [self applyKey:"experience" label:@"Exp (原生升级OK)"]; }
 - (void)onEventCash  { [self applyKey:"EventCash"  label:@"EventCash"]; }
 - (void)onRegataCash { [self applyKey:"RegataCash" label:@"RegataCash"]; }
 - (void)onSPCash     { [self applyKey:"SPCash"     label:@"SPCash"]; }
@@ -2386,90 +2493,166 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
 - (void)onCustomApply {
     NSString *k = [self.customKeyField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (k.length == 0) return;
-    int64_t next = CMApplyValue(k.UTF8String, [self inputAmount], [self isSetMode]);
-    [self showToast:[NSString stringWithFormat:@"%@ -> %lld", k, next]];
+    int64_t amt = [self inputAmount];
+    BOOL setMode = [self isSetMode];
+    CMEnqueueOnGameThread(^{
+        int64_t next = CMNativeApplyMaterialOnGameThread(k.UTF8String, amt, setMode);
+        CMNotifyMaterialUIUpdate();
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self showToast:[NSString stringWithFormat:@"%@ -> %lld (已刷UI)", k, next]];
+        });
+    }, ^{
+        int64_t cur = CMGetInt(k.UTF8String);
+        int64_t next = setMode ? amt : (cur + amt);
+        if (next < 0) next = 0;
+        CMSetInt(k.UTF8String, next);
+        CMSyncShadowIfNeeded(k.UTF8String, next);
+        [self showToast:[NSString stringWithFormat:@"%@ -> %lld", k, next]];
+    });
 }
 
-// ================= Anti-Ban Sanitizer & Complete Supply Kits =================
+// ================= Anti-Ban Sanitizer & Verified Real-Key Supply Kits =================
+
+- (void)runMaterialKit:(NSArray<NSString *> *)keys delta:(int64_t)delta toast:(NSString *)toast {
+    CMEnqueueOnGameThread(^{
+        for (NSString *k in keys) {
+            CMNativeApplyMaterialOnGameThread(k.UTF8String, delta, NO);
+        }
+        CMNotifyMaterialUIUpdate();
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self showToast:toast];
+        });
+    }, ^{
+        for (NSString *k in keys) {
+            int64_t next = CMGetInt(k.UTF8String) + delta;
+            CMSetInt(k.UTF8String, next);
+            CMSyncShadowIfNeeded(k.UTF8String, next);
+        }
+        [self showToast:toast];
+    });
+}
 
 - (void)onKitCleanBan {
-    CMDeepSanitizeCheaterSave();
-    [self showToast:@"深度洗白OK: 29封号键已清 + 7影子校验 + GHash对齐"];
+    CMEnqueueOnGameThread(^{
+        CMDeepSanitizeCheaterSave();
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self showToast:@"深度洗白OK: 29封号键已清 + 7影子校验 + GHash对齐"];
+        });
+    }, ^{
+        CMDeepSanitizeCheaterSave();
+        [self showToast:@"深度洗白OK: 29封号键已清 + 7影子校验 + GHash对齐"];
+    });
+}
+
+- (void)onKitAllRealMats {
+    CMEnqueueOnGameThread(^{
+        NSInteger n = CMNativeAddAllEngineMaterialsOnGameThread(100);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (n > 0) {
+                [self showToast:[NSString stringWithFormat:@"真表发放成功: 全部 %ld 种仓库材料/工具各 +100", (long)n]];
+            } else {
+                [self showToast:@"请先进入主城镇地图后再点击全材料真表发放"];
+            }
+        });
+    }, ^{
+        [self showToast:@"请先进入主城镇界面后再点击全材料真表发放"];
+    });
 }
 
 - (void)onKitRich {
-    CMApplyValue("money",     200000, NO);
-    CMApplyValue("moneyCash", 10000,  NO);
-    [self showToast:@"安全包: +200K Coins, +10K Cash (平账+GHash OK)"];
+    CMEnqueueOnGameThread(^{
+        int64_t c = CMNativeApplyCoinsOnGameThread(200000, NO);
+        int64_t k = CMNativeApplyCashOnGameThread(10000, NO);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self refreshStatus];
+            [self showToast:[NSString stringWithFormat:@"已直刷富豪包: 金币=%lld 绿钞=%lld", c, k]];
+        });
+    }, ^{
+        CMSetInt("money", CMGetInt("money") + 200000);
+        int64_t k = CMGetInt("moneyCash") + 10000;
+        CMSetInt("moneyCash", k);
+        CMRebalanceCashLedger(k);
+        [self refreshStatus];
+        [self showToast:@"安全包: +200K Coins, +10K Cash (平账OK)"];
+    });
 }
 
 - (void)onKitBarnUp {
-    CMApplyValue("nailMatCounter",     100, NO);
-    CMApplyValue("hammerMatCounter",   100, NO);
-    CMApplyValue("paintRedMatCounter", 100, NO);
-    [self showToast:@"仓库升级三件套各 +100 (钉/锤/红油漆)"];
+    [self runMaterialKit:@[@"nailMat", @"hammerMat", @"paintRedMat"]
+                   delta:100
+                   toast:@"仓库升级三件套各 +100 (nailMat/hammerMat/paintRedMat)"];
 }
 
 - (void)onKitCommunity {
-    CMApplyValue("brickCounter", 100, NO);
-    CMApplyValue("glassCounter", 100, NO);
-    CMApplyValue("plitaCounter", 100, NO);
-    [self showToast:@"社区建材三件套各 +100 (砖/玻璃/水泥板)"];
+    [self runMaterialKit:@[@"Brick", @"Glass", @"Plita"]
+                   delta:100
+                   toast:@"社区建材三件套各 +100 (Brick/Glass/Plita)"];
 }
 
 - (void)onKitMine {
-    CMApplyValue("pickaxeMineCounter",  100, NO);
-    CMApplyValue("dynamiteMineCounter", 100, NO);
-    CMApplyValue("tntMineCounter",      100, NO);
-    [self showToast:@"矿山工具三件套各 +100 (矿镐/炸药/TNT)"];
+    [self runMaterialKit:@[@"pick", @"axe", @"TNT", @"Dynamite", @"pickaxeMine"]
+                   delta:100
+                   toast:@"矿山工具包各 +100 (pick/axe/TNT/Dynamite)"];
 }
 
 - (void)onKitExpand {
-    CMApplyValue("axeCounter",        100, NO);
-    CMApplyValue("sawCounter",        100, NO);
-    CMApplyValue("shovelCounter",     100, NO);
-    CMApplyValue("m1",                100, NO);
-    CMApplyValue("m2",                100, NO);
-    CMApplyValue("m3",                100, NO);
-    CMApplyValue("drillCounter",      100, NO);
-    CMApplyValue("powersawCounter",   100, NO);
-    CMApplyValue("jackhammerCounter", 100, NO);
-    [self showToast:@"扩地与社区高级工具包各 +100"];
+    [self runMaterialKit:@[@"m1", @"m2", @"m3", @"drill", @"powersaw", @"jackhammer"]
+                   delta:100
+                   toast:@"扩地(m1/m2/m3·同步影子)与社区高级工具各 +100"];
 }
 
 - (void)onKitM3Boosts {
-    CMApplyValue("m3_boosts_HammerBonus",   50, NO);
-    CMApplyValue("m3_boosts_Glove",         50, NO);
-    CMApplyValue("m3_boosts_HammerCross",   50, NO);
-    CMApplyValue("m3_boosts_MalletBooster", 50, NO);
-    CMApplyValue("m3_boosts_rocket",        50, NO);
-    CMApplyValue("m3_boosts_bomb",          50, NO);
-    CMApplyValue("m3_boosts_lightning",     50, NO);
-    [self showToast:@"三消全套开局+局内道具各 +50"];
+    [self runMaterialKit:@[
+        @"m3_boosts_HammerBonus", @"m3_boosts_Glove", @"m3_boosts_HammerCross",
+        @"m3_boosts_MalletBooster", @"m3_boosts_rocket", @"m3_boosts_bomb", @"m3_boosts_lightning"
+    ] delta:50 toast:@"三消全套开局+局内道具各 +50"];
 }
 
 - (void)onKitEnergyLife {
-    int64_t e = CMApplyValue("expeditionEnergy",  500, NO);
-    int64_t l = CMApplyValue("match3LifeCounter", 50,  NO);
-    [self showToast:[NSString stringWithFormat:@"探险能量:%lld | 三消体力:%lld", e, l]];
+    CMEnqueueOnGameThread(^{
+        int64_t e = CMNativeApplyGenericKeyOnGameThread("expeditionEnergy", 500, NO);
+        int64_t l = CMNativeApplyGenericKeyOnGameThread("match3LifeCounter", 50, NO);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self showToast:[NSString stringWithFormat:@"探险能量:%lld | 三消体力:%lld", e, l]];
+        });
+    }, ^{
+        int64_t e = CMGetInt("expeditionEnergy") + 500;
+        int64_t l = CMGetInt("match3LifeCounter") + 50;
+        CMSetInt("expeditionEnergy", e);
+        CMSetInt("match3LifeCounter", l);
+        [self showToast:[NSString stringWithFormat:@"探险能量:%lld | 三消体力:%lld", e, l]];
+    });
 }
 
 - (void)onKitBullions {
-    CMApplyValue("BronzeBullionCounter",   100, NO);
-    CMApplyValue("SilverBullionCounter",   100, NO);
-    CMApplyValue("GoldBullionCounter",     100, NO);
-    CMApplyValue("PlatinumBullionCounter", 100, NO);
-    [self showToast:@"铜/银/金/白金锭各 +100 (影子校验已同步)"];
+    [self runMaterialKit:@[
+        @"BronzeBullionCounter", @"SilverBullionCounter",
+        @"GoldBullionCounter", @"PlatinumBullionCounter"
+    ] delta:100 toast:@"铜/银/金/白金锭各 +100 (影子校验已同步)"];
 }
 
 - (void)onKitEvents {
-    CMApplyValue("cloverCounter",  100,   NO);
-    CMApplyValue("gemsCounter",    100,   NO);
-    CMApplyValue("couponsCounter", 100,   NO);
-    CMApplyValue("EventCash",      50000, NO);
-    CMApplyValue("RegataCash",     50000, NO);
-    CMApplyValue("SPCash",         50000, NO);
-    [self showToast:@"四叶草/宝石/礼券+100 & 活动币各+50K"];
+    CMEnqueueOnGameThread(^{
+        CMNativeApplyMaterialOnGameThread("cloverCounter", 100, NO);
+        CMNativeApplyMaterialOnGameThread("gemsCounter",   100, NO);
+        CMNativeApplyMaterialOnGameThread("couponsCounter",100, NO);
+        CMNativeApplyGenericKeyOnGameThread("EventCash",   50000, NO);
+        CMNativeApplyGenericKeyOnGameThread("RegataCash",  50000, NO);
+        CMNativeApplyGenericKeyOnGameThread("SPCash",      50000, NO);
+        CMNotifyMaterialUIUpdate();
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self refreshStatus];
+            [self showToast:@"四叶草/宝石/礼券+100 & 活动币各+50K"];
+        });
+    }, ^{
+        CMSetInt("cloverCounter",  CMGetInt("cloverCounter") + 100);
+        CMSetInt("gemsCounter",    CMGetInt("gemsCounter") + 100);
+        CMSetInt("couponsCounter", CMGetInt("couponsCounter") + 100);
+        CMSetInt("EventCash",      CMGetInt("EventCash") + 50000);
+        CMSetInt("RegataCash",     CMGetInt("RegataCash") + 50000);
+        CMSetInt("SPCash",         CMGetInt("SPCash") + 50000);
+        [self showToast:@"四叶草/宝石/礼券+100 & 活动币各+50K"];
+    });
 }
 
 @end
@@ -2477,14 +2660,17 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
 __attribute__((constructor))
 static void CoreMetricsInit(void) {
     @autoreleasepool {
-        // 1. Commit any pending New-Game / Slot-Switch / Clone transaction BEFORE main()
+        // 1. Register Game-Thread Tick callback pointer BEFORE main()
+        CMInstallGameThreadHookPtr();
+
+        // 2. Commit any pending New-Game / Slot-Switch / Clone transaction BEFORE main()
         //    and install per-slot IDFV, IDFA & GameCenter isolation hooks.
         [[CMProfileManager shared] bootstrapAndCommitPendingOnLaunch];
 
-        // 2. Restore toggle flags from isolated mod_prefs.plist
+        // 3. Restore toggle flags from isolated mod_prefs.plist
         [[CMOverlayController shared] restoreSavedFlags];
 
-        // 3. Zero in-memory cheater flags immediately on boot
+        // 4. Zero in-memory cheater flags immediately on boot
         volatile uint8_t *cf = (volatile uint8_t *)(MainImageSlide() + kVA_CheaterFlags);
         cf[0] = 0; cf[1] = 0; cf[2] = 0;
     }
