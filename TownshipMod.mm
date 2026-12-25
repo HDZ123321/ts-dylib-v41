@@ -11,35 +11,59 @@
 
 // ============================================================================
 // Township (梦想城镇) v41.0.0 (com.playrix.township-ios)
-// All-in-One Ultra Anti-Ban & Multi-Slot Save Manager Floating Menu (v5.3)
+// All-in-One Ultra Anti-Ban & Black-Tech Ultimate Floating Menu (v6.0)
 // Stealth Dylib Name: libCoreMetrics.dylib
 //
-// v5.3 Major Reliability & Real-Effect Fixes:
-//   1. Game-Thread Command Pump (hooked on unconditional MainLoop @ 0x101336074):
-//      All currency/exp/material edits & native SaveGame execute natively on
-//      Township's real game engine thread (<=16ms latency, works in Town/Match3/Expedition).
-//   2. Native GameInfo::AddCoinsWrapper (0x1033ECC68) & AddCashWrapper (0x1033ECD74)
-//      & SetExperience (0x10341A014): top HUD coins/cash/exp bar jumps live,
-//      triggers real level-ups, sets dirtyFlag, balances earnedCash + GHash.
-//   3. Fixed ALL Supply Kit Keys to binary-verified real Township 41.0.0 keys:
-//      nailMat, hammerMat, paintRedMat, Brick, Glass, Plita, drill, powersaw,
-//      jackhammer, m1, m2, m3, pick, axe, TNT, Dynamite + native SetMaterialCount
-//      (0x10340E718) + UpdateAddPanel (0x101452D84) UI refresh.
-//   4. Dynamic Engine Material Table Sweep (0x107CE0AD0): one-tap +100 to EVERY
-//      real material loaded from decrypted All_Materials.xml at runtime!
-//   5. FreeShop auto-links Safe Zero-Spend + Coins/Cash No-Decrease, and SpendCoins/
-//      SpendCash HUD deltas sync live on top bar.
+// v6.0 Ultimate Black-Tech Expansion (on top of v5.3 Game-Thread Sync & Multi-Slot):
+//   1. Unified SP_Boost* Engine Bridges (0x102881308 / 0x102881654 / 0x102881850):
+//      - 99% Harvest & Farms Speedup (Instant Crops & Animals)
+//      - 99% Factory Production Speedup (All 40 Factories)
+//      - 99% Train & Airplane Speedup + 2x Train Materials
+//      - 99% Building Construction Speedup
+//      - 1000% (10x) Helicopter Order Coins Bonus
+//      - Full Golden Pass Perks (2x Market / Mine / Lab / Clover / Clan Help)
+//   2. 99% Island Ship Speedup (Ship::SetTimer @ 0x10209EB98 + in-flight instant boost).
+//   3. Native All 7 Coupons (Load/Dealer/Factory/Train/Island/Expansion/Barn) +1000,
+//      3-Color Gems (gem1/gem2/gem3, no barn space) +1000, Pearls (pearlCounter) +1000.
+//   4. One-Tap Max Level for All 40 Factories + 3 Trains + 4 Islands (IndustryUpgradeManager).
+//   5. Current Season Pass Golden Ticket Activation + Instant Max Points (claim all rewards).
+//   6. Official set_level Real Level Customizer (up to Lv.1100, exact synced exp, anti-ban).
+//   7. Live All Skins Unlock (0x1020BA388) + All Frames/Colored Styles/Badges Unlock.
 // ============================================================================
 
 static constexpr uintptr_t kVA_GameInfo          = 0x107CE5958ULL;
 static constexpr uintptr_t kVA_GameInfoMap       = 0x107CE5998ULL;
 static constexpr uintptr_t kVA_GameInfoDirty     = 0x107CE5AF0ULL;
 static constexpr uintptr_t kVA_MaterialTableVec  = 0x107CE0AD0ULL; // std::vector<MaterialInfo>, stride 0x140
+static constexpr uintptr_t kVA_ActiveSPList      = 0x107C51A78ULL; // { ptr* begin, uint64_t count }
+static constexpr uintptr_t kVA_IslandsMgrPtr     = 0x107CD24D0ULL;
+static constexpr uintptr_t kVA_FactoryMgrPtr     = 0x107CCB7D0ULL;
 static constexpr uintptr_t kVA_SaveGame          = 0x1033E48F4ULL;
 static constexpr uintptr_t kVA_AddCoinsWrap      = 0x1033ECC68ULL;
 static constexpr uintptr_t kVA_AddCashWrap       = 0x1033ECD74ULL;
+static constexpr uintptr_t kVA_AddExperience     = 0x10340DAD8ULL;
 static constexpr uintptr_t kVA_SetExperience     = 0x10341A014ULL;
 static constexpr uintptr_t kVA_SetMaterialCount  = 0x10340E718ULL;
+static constexpr uintptr_t kVA_AddCoupons        = 0x10340EDA8ULL;
+static constexpr uintptr_t kVA_AddBarnCoupon     = 0x10340DED4ULL;
+static constexpr uintptr_t kVA_AddExpandCoupon   = 0x10340E0E8ULL;
+static constexpr uintptr_t kVA_LevelMgrUpdate    = 0x1015CB670ULL;
+static constexpr uintptr_t kVA_LevelMgrExpNext   = 0x1015CFD50ULL;
+static constexpr uintptr_t kVA_BonusObjCtor      = 0x1009308C0ULL;
+static constexpr uintptr_t kVA_HasNextUpgrade    = 0x10223A0F8ULL;
+static constexpr uintptr_t kVA_GetFactoryNextUp  = 0x10223BEF8ULL;
+static constexpr uintptr_t kVA_GetTrainNextUp    = 0x10223C20CULL;
+static constexpr uintptr_t kVA_GetIslandNextUp   = 0x10223C39CULL;
+static constexpr uintptr_t kVA_UpgradeFactory    = 0x10223B1BCULL;
+static constexpr uintptr_t kVA_UpgradeTrain      = 0x10223B6BCULL;
+static constexpr uintptr_t kVA_UpgradeIsland     = 0x10223B95CULL;
+static constexpr uintptr_t kVA_GetIslandsVec     = 0x100566EF0ULL;
+static constexpr uintptr_t kVA_GetFactoriesVec   = 0x100EB3BBCULL;
+static constexpr uintptr_t kVA_FreeStrVec        = 0x100040A50ULL;
+static constexpr uintptr_t kVA_ShipTimerChanged  = 0x10153A0C4ULL;
+static constexpr uintptr_t kVA_SPActivateTicket  = 0x101FB0BD8ULL;
+static constexpr uintptr_t kVA_SPGetMaxPoints    = 0x101FB75B8ULL;
+static constexpr uintptr_t kVA_SPIsRunning       = 0x101FBBD04ULL;
 static constexpr uintptr_t kVA_SendUIMessage     = 0x101452D84ULL;
 static constexpr uintptr_t kVA_GetInt            = 0x1020B225CULL;
 static constexpr uintptr_t kVA_SetInt            = 0x1020B2ECCULL;
@@ -51,6 +75,9 @@ static constexpr uintptr_t kVA_CheaterFlags      = 0x107C6B548ULL;
 static constexpr uintptr_t kVA_FlagTable         = 0x107D36000ULL;
 static constexpr uintptr_t kVA_TickCallbackSlot  = 0x107D36010ULL; // void (*)(void)
 static constexpr uintptr_t kVA_TickPendingFlag   = 0x107D36018ULL; // volatile uint8_t
+static constexpr uintptr_t kVA_SPActiveSlot      = 0x107D36040ULL; // int32_t (*)(const CMCppString *)
+static constexpr uintptr_t kVA_SPLevelSlot       = 0x107D36048ULL; // int32_t (*)(const CMCppString *)
+static constexpr uintptr_t kVA_SPValueSlot       = 0x107D36050ULL; // double  (*)(const CMCppString *, int32_t)
 static constexpr int64_t   kShadowXorKey         = 0x1E5D6A06LL;
 
 enum CMFlagIndex : NSInteger {
@@ -70,7 +97,17 @@ enum CMFlagIndex : NSInteger {
     kFlagInfExpEnergy  = 13, // 探险活动无限能量 (0 能量可砍障碍)
     kFlagExpMult       = 14, // 经验倍率值: 1 / 2 / 5 / 10 (默认 1)
     kFlagUnlimPop      = 15, // 城镇人口上限解锁 (999,999)
-    kFlagCount         = 16,
+    // v6.0 Extended Flags (mapped to FLAG_TABLE_VA + 0x20 .. +0x28)
+    kFlagSpeedHarvest  = 16, // 植物种植 & 畜牧 99% 秒成熟
+    kFlagSpeedBuild    = 17, // 建筑建造 99% 秒建成
+    kFlagSpeedFactory  = 18, // 全部 40 个工厂订单 99% 秒生产
+    kFlagSpeedTrainAir = 19, // 火车 & 飞机订单 99% 秒到站 + 双倍建材
+    kFlagSpeedIsland   = 20, // 海岛轮船 99% 秒返航
+    kFlagHeliCoins10x  = 21, // 直升机订单额外获得金币 1000% (10倍)
+    kFlagGoldenPass    = 22, // 黄金通行证解锁 & 全特权 (市场2x/矿井/实验/互助)
+    kFlagAllSkins      = 23, // 全皮肤解锁 (火车/船/机/直升机/港口/车站/城镇)
+    kFlagAllProfile    = 24, // 全头像框 / 彩色字体 / 徽章解锁
+    kFlagCount         = 25,
 };
 
 // Apple arm64 libc++ std::string ABI layout (verified in binary: byte[23] >= 0 -> SSO short string)
@@ -118,6 +155,19 @@ static inline const char *CMReadCppString(const uint8_t *raw, size_t *outLen) {
     }
 }
 
+struct CMXorInt {
+    uint32_t enc;
+    uint32_t key;
+};
+static_assert(sizeof(CMXorInt) == 8, "CMXorInt must be 8 bytes");
+
+struct CMFactoryStrVec {
+    CMCppString *beginPtr;
+    CMCppString *endPtr;
+    CMCppString *capPtr;
+};
+static_assert(sizeof(CMFactoryStrVec) == 24, "CMFactoryStrVec must be 24 bytes");
+
 using FnGetInt           = int64_t (*)(void *map, const char *key, int64_t defaultVal);
 using FnSetInt           = void (*)(void *map, const char *key, int64_t value);
 using FnSetBool          = void (*)(void *map, const char *key, bool value);
@@ -127,8 +177,28 @@ using FnUpdateCashGHash  = void (*)(int32_t cash);
 using FnSaveGame         = void (*)(void *gameInfo, uint64_t params);
 using FnAddCoinsWrap     = void (*)(void *gameInfo, int32_t amount, const CMCppString *src, bool notifyHUD);
 using FnAddCashWrap      = void (*)(void *gameInfo, int32_t amount, const CMCppString *src, const CMCppString *detail, bool notifyHUD, bool isPaid);
+using FnAddExperience    = void (*)(void *gameInfo, int32_t delta, const CMCppString *src);
 using FnSetExperience    = void (*)(void *gameInfo, const int64_t *newExpPtr);
 using FnSetMaterialCount = void (*)(void *gameInfo, const CMCppString *matId, int32_t newCount);
+using FnAddCoupons       = void (*)(void *gameInfo, int32_t couponEnum, const CMXorInt *delta, const CMCppString *src);
+using FnAddFreeCoupon    = void (*)(void *gameInfo, int32_t delta, const CMCppString *src);
+using FnLevelMgrUpdate   = void (*)(void *levelMgr);
+using FnLevelMgrExpNext  = int64_t (*)(void *levelMgr);
+using FnBonusObjCtor     = void (*)(void *bonusObj);
+using FnHasNextUpgrade   = bool (*)(const void *bonusObj);
+using FnGetFactoryNextUp = void (*)(void *upMgr, const CMCppString *factoryId, void *bonusObj, void *costBuf);
+using FnGetTrainNextUp   = void (*)(void *upMgr, int32_t trainId, void *bonusObj, void *costBuf);
+using FnGetIslandNextUp  = void (*)(void *upMgr, const CMCppString *islandId, void *bonusObj, void *costBuf);
+using FnUpgradeFactory   = void (*)(void *upMgr, const CMCppString *factoryId, const void *bonusObj);
+using FnUpgradeTrain     = void (*)(void *upMgr, int32_t trainId, const void *bonusObj);
+using FnUpgradeIsland    = void (*)(void *upMgr, const CMCppString *islandId, const void *bonusObj);
+using FnGetIslandsVec    = const void *(*)(void *islandsMgr);
+using FnGetFactoriesVec  = CMFactoryStrVec (*)(void *factoryMgr);
+using FnFreeStrVec       = void (*)(CMFactoryStrVec **vecPtrAddr);
+using FnShipTimerChanged = void (*)(void *islandsMgr, const CMCppString *islandId, double scale);
+using FnSPActivateTicket = void (*)(void *spData, bool flag1, bool flag2);
+using FnSPGetMaxPoints   = int32_t (*)(void *spRewardsSub);
+using FnSPIsRunning      = bool (*)(void *spEntry);
 using FnSendUIMessage    = void (*)(const CMCppString *target, const CMCppString *msg);
 
 static inline uintptr_t MainImageSlide(void) {
@@ -150,6 +220,12 @@ static inline uintptr_t MainImageSlide(void) {
 
 static inline volatile uint8_t *FlagTablePtr(void) {
     return (volatile uint8_t *)(MainImageSlide() + kVA_FlagTable);
+}
+
+static inline volatile uint8_t *CMFlagSlotPtr(NSInteger idx) {
+    volatile uint8_t *base = FlagTablePtr();
+    if (idx < 16) return base + idx;
+    return base + 0x20 + (idx - 16);
 }
 
 static inline void *GameInfoPtr(void) {
@@ -425,6 +501,339 @@ static inline void CMNativeSaveGameOnGameThread(void) {
     }
 }
 
+// ================= v6.0 SP_Boost* Engine C++ Bridge Callbacks =================
+
+static inline int32_t CMClassifySPPerk(const CMCppString *perkName, int32_t *outLevel, double *outValue) {
+    if (!perkName) return 0;
+    size_t len = 0;
+    const char *s = CMReadCppString((const uint8_t *)perkName, &len);
+    if (!s || len < 3 || len > 96) return 0;
+    if (s[0] != 'S' || s[1] != 'P' || s[2] != '_') return 0;
+
+    // 1. 植物种植 & 畜牧场 99% 秒成熟 (Flag #16)
+    if (*CMFlagSlotPtr(kFlagSpeedHarvest)) {
+        if ((len == 22 && memcmp(s, "SP_BoostSpeedUpHarvest", 22) == 0) ||
+            (len == 20 && memcmp(s, "SP_BoostSpeedUpFarms", 20) == 0)) {
+            if (outLevel) *outLevel = 99;
+            if (outValue) *outValue = 0.01;
+            return 1;
+        }
+    }
+    // 2. 建筑建造 99% 秒建成 (Flag #17)
+    if (*CMFlagSlotPtr(kFlagSpeedBuild)) {
+        if (len == 24 && memcmp(s, "SP_BoostSpeedUpBuildings", 24) == 0) {
+            if (outLevel) *outLevel = 99;
+            if (outValue) *outValue = 0.01;
+            return 1;
+        }
+    }
+    // 3. 全部 40 个工厂订单 99% 秒生产 (Flag #18)
+    if (*CMFlagSlotPtr(kFlagSpeedFactory)) {
+        if (len >= 20 && memcmp(s, "SP_BoostTimeFactory_", 20) == 0) {
+            if (outLevel) *outLevel = 99;
+            if (outValue) *outValue = 0.01;
+            return 1;
+        }
+    }
+    // 4. 火车 & 飞机 99% 秒到站 + 双倍建材 (Flag #19)
+    if (*CMFlagSlotPtr(kFlagSpeedTrainAir)) {
+        if ((len == 21 && memcmp(s, "SP_BoostSpeedUpTrains", 21) == 0) ||
+            (len == 18 && memcmp(s, "SP_BoostSpeedUpAir", 18) == 0)) {
+            if (outLevel) *outLevel = 99;
+            if (outValue) *outValue = 0.01;
+            return 1;
+        }
+        if ((len == 17 && memcmp(s, "SP_BoostTrainMats", 17) == 0) ||
+            (len == 17 && memcmp(s, "SP_LoadAirPremium", 17) == 0)) {
+            if (outLevel) *outLevel = 100;
+            if (outValue) *outValue = 2.0;
+            return 1;
+        }
+    }
+    // 5. 直升机订单额外金币 1000% (10倍) (Flag #21)
+    if (*CMFlagSlotPtr(kFlagHeliCoins10x)) {
+        if (len == 18 && memcmp(s, "SP_BoostOrderCoins", 18) == 0) {
+            if (outLevel) *outLevel = 900;
+            if (outValue) *outValue = 10.0;
+            return 1;
+        }
+    }
+    // 6. 黄金通行证全特权 (市场2倍/矿井/实验室/四叶草/社团互助/飞机互助) (Flag #22)
+    if (*CMFlagSlotPtr(kFlagGoldenPass)) {
+        if ((len == 16 && memcmp(s, "SP_MarketPremium", 16) == 0) ||
+            (len == 17 && memcmp(s, "SP_DiggingPremium", 17) == 0) ||
+            (len == 17 && memcmp(s, "SP_LabSlotPremium", 17) == 0) ||
+            (len == 16 && memcmp(s, "SP_CloverPremium", 16) == 0) ||
+            (len == 18 && memcmp(s, "SP_ClanHelpPremium", 18) == 0) ||
+            (len == 17 && memcmp(s, "SP_LoadAirPremium", 17) == 0) ||
+            (len == 22 && memcmp(s, "SP_SwapProductsPremium", 22) == 0) ||
+            (len == 18 && memcmp(s, "SP_FreeTimePremium", 18) == 0)) {
+            if (outLevel) *outLevel = 100;
+            if (outValue) *outValue = 2.0;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int32_t CMHook_SPIsBoostActive(const CMCppString *perkName) {
+    if (CMClassifySPPerk(perkName, NULL, NULL)) return 1;
+    return -1;
+}
+
+static int32_t CMHook_SPGetBoostLevel(const CMCppString *perkName) {
+    int32_t lvl = 0;
+    if (CMClassifySPPerk(perkName, &lvl, NULL)) return lvl;
+    return -1;
+}
+
+static double CMHook_SPGetBoostValue(const CMCppString *perkName, int32_t level) {
+    (void)level;
+    double val = 0.0;
+    if (CMClassifySPPerk(perkName, NULL, &val)) return val;
+    return -1.0;
+}
+
+// ================= v6.0 Native Black-Tech Game-Thread Actions =================
+
+static inline void CMNativeAddCouponEnumOnGameThread(int32_t couponEnum, int32_t delta) {
+    if (delta <= 0) return;
+    CMXorInt xDelta;
+    xDelta.key = 0x5A3C9E17U;
+    xDelta.enc = ((uint32_t)delta) ^ xDelta.key;
+    CMCppString src;
+    CMInitCppString(&src, "reward");
+    FnAddCoupons fn = (FnAddCoupons)(MainImageSlide() + kVA_AddCoupons);
+    fn(GameInfoPtr(), couponEnum, &xDelta, &src);
+    CMMarkGameInfoDirty();
+}
+
+static inline void CMNativeAddAll7CouponsOnGameThread(int32_t delta) {
+    if (delta <= 0) return;
+    // Enum 1: Factory Upgrade, 2: Train Upgrade, 3: Island Upgrade, 4: Load Train/Airport, 5: Hire Dealer
+    for (int32_t e = 1; e <= 5; e++) {
+        CMNativeAddCouponEnumOnGameThread(e, delta);
+    }
+    // Expansion Coupon (freeExpansionCount) & Barn Upgrade Coupon (freeIncAmbarCapacity)
+    CMCppString src;
+    CMInitCppString(&src, "reward");
+    FnAddFreeCoupon fnExp  = (FnAddFreeCoupon)(MainImageSlide() + kVA_AddExpandCoupon);
+    FnAddFreeCoupon fnBarn = (FnAddFreeCoupon)(MainImageSlide() + kVA_AddBarnCoupon);
+    fnExp(GameInfoPtr(), delta, &src);
+    fnBarn(GameInfoPtr(), delta, &src);
+    CMNotifyMaterialUIUpdate();
+    CMMarkGameInfoDirty();
+}
+
+static inline void CMNativeAdd3GemsOnGameThread(int32_t delta) {
+    // Verify dynamic gem keys at GameInfo + 0x20/0x28/0x30 and fallback to gem1/gem2/gem3
+    uint8_t *gi = (uint8_t *)GameInfoPtr();
+    const char *dynKeys[3] = {
+        *(const char *const *)(gi + 0x20),
+        *(const char *const *)(gi + 0x28),
+        *(const char *const *)(gi + 0x30),
+    };
+    const char *fallbacks[3] = {"gem1", "gem2", "gem3"};
+    for (int i = 0; i < 3; i++) {
+        const char *k = (dynKeys[i] && dynKeys[i][0] >= 0x21 && dynKeys[i][0] <= 0x7E) ? dynKeys[i] : fallbacks[i];
+        CMNativeApplyMaterialOnGameThread(k, delta, NO);
+    }
+    CMNotifyMaterialUIUpdate();
+}
+
+static inline void CMNativeMaxAllUpgradesOnGameThread(NSInteger *outFactories, NSInteger *outTrains, NSInteger *outIslands) {
+    NSInteger nFact = 0, nTrain = 0, nIsl = 0;
+    uint8_t *gi = (uint8_t *)GameInfoPtr();
+    if (!gi || gi[0xF4] == 0) {
+        if (outFactories) *outFactories = 0;
+        if (outTrains)    *outTrains = 0;
+        if (outIslands)   *outIslands = 0;
+        return;
+    }
+    void *upMgr = *(void **)(gi + 0x700);
+    if (!upMgr) return;
+
+    uintptr_t slide = MainImageSlide();
+    FnBonusObjCtor     fnCtor  = (FnBonusObjCtor)(slide + kVA_BonusObjCtor);
+    FnHasNextUpgrade   fnHas   = (FnHasNextUpgrade)(slide + kVA_HasNextUpgrade);
+    FnGetFactoryNextUp fnGetF  = (FnGetFactoryNextUp)(slide + kVA_GetFactoryNextUp);
+    FnGetTrainNextUp   fnGetT  = (FnGetTrainNextUp)(slide + kVA_GetTrainNextUp);
+    FnGetIslandNextUp  fnGetI  = (FnGetIslandNextUp)(slide + kVA_GetIslandNextUp);
+    FnUpgradeFactory   fnUpF   = (FnUpgradeFactory)(slide + kVA_UpgradeFactory);
+    FnUpgradeTrain     fnUpT   = (FnUpgradeTrain)(slide + kVA_UpgradeTrain);
+    FnUpgradeIsland    fnUpI   = (FnUpgradeIsland)(slide + kVA_UpgradeIsland);
+
+    uint8_t bonusObj[128];
+    uint64_t costBuf[8];
+
+    // 1. Max all 3 Trains (trainId 1..3, up to 30 upgrades each)
+    for (int32_t tid = 1; tid <= 3; tid++) {
+        BOOL upgraded = NO;
+        for (int step = 0; step < 30; step++) {
+            memset(bonusObj, 0, sizeof(bonusObj));
+            memset(costBuf, 0, sizeof(costBuf));
+            fnCtor(bonusObj);
+            fnGetT(upMgr, tid, bonusObj, costBuf);
+            if (!fnHas(bonusObj)) break;
+            fnUpT(upMgr, tid, bonusObj);
+            upgraded = YES;
+        }
+        if (upgraded) nTrain++;
+    }
+
+    // 2. Max all Islands via IslandsManager @ 0x107CD24D0
+    void *islandsMgr = *(void **)(slide + kVA_IslandsMgrPtr);
+    if (islandsMgr) {
+        FnGetIslandsVec fnGetIsls = (FnGetIslandsVec)(slide + kVA_GetIslandsVec);
+        const void *vecPtr = fnGetIsls(islandsMgr);
+        if (vecPtr) {
+            uint8_t *const *beg = *(uint8_t *const *const *)vecPtr;
+            uint8_t *const *end = *((uint8_t *const *const *)vecPtr + 1);
+            if (beg && end && end > beg && (uintptr_t)(end - beg) <= 32) {
+                for (uint8_t *const *it = beg; it < end; ++it) {
+                    uint8_t *isl = *it;
+                    if (!isl) continue;
+                    const CMCppString *islName = (const CMCppString *)(isl + 8);
+                    BOOL upgraded = NO;
+                    for (int step = 0; step < 30; step++) {
+                        memset(bonusObj, 0, sizeof(bonusObj));
+                        memset(costBuf, 0, sizeof(costBuf));
+                        fnCtor(bonusObj);
+                        fnGetI(upMgr, islName, bonusObj, costBuf);
+                        if (!fnHas(bonusObj)) break;
+                        fnUpI(upMgr, islName, bonusObj);
+                        upgraded = YES;
+                    }
+                    if (upgraded) nIsl++;
+                }
+            }
+        }
+    }
+
+    // 3. Max all built Factories via FactoryManager @ 0x107CCB7D0
+    void *factoryMgr = *(void **)(slide + kVA_FactoryMgrPtr);
+    if (factoryMgr) {
+        FnGetFactoriesVec fnGetFacts = (FnGetFactoriesVec)(slide + kVA_GetFactoriesVec);
+        FnFreeStrVec      fnFreeVec  = (FnFreeStrVec)(slide + kVA_FreeStrVec);
+        CMFactoryStrVec fvec = fnGetFacts(factoryMgr);
+        if (fvec.beginPtr && fvec.endPtr && fvec.endPtr > fvec.beginPtr &&
+            (uintptr_t)(fvec.endPtr - fvec.beginPtr) <= 200) {
+            for (const CMCppString *it = fvec.beginPtr; it < fvec.endPtr; ++it) {
+                BOOL upgraded = NO;
+                for (int step = 0; step < 60; step++) {
+                    memset(bonusObj, 0, sizeof(bonusObj));
+                    memset(costBuf, 0, sizeof(costBuf));
+                    fnCtor(bonusObj);
+                    fnGetF(upMgr, it, bonusObj, costBuf);
+                    if (!fnHas(bonusObj)) break;
+                    fnUpF(upMgr, it, bonusObj);
+                    upgraded = YES;
+                }
+                if (upgraded) nFact++;
+            }
+        }
+        CMFactoryStrVec *vp = &fvec;
+        fnFreeVec(&vp);
+    }
+
+    CMMarkGameInfoDirty();
+    if (outFactories) *outFactories = nFact;
+    if (outTrains)    *outTrains = nTrain;
+    if (outIslands)   *outIslands = nIsl;
+}
+
+static inline NSInteger CMNativeSpeedUpInFlightShipsOnGameThread(void) {
+    uintptr_t slide = MainImageSlide();
+    void *islandsMgr = *(void **)(slide + kVA_IslandsMgrPtr);
+    if (!islandsMgr) return 0;
+    FnGetIslandsVec    fnGetIsls = (FnGetIslandsVec)(slide + kVA_GetIslandsVec);
+    FnShipTimerChanged fnSpeed   = (FnShipTimerChanged)(slide + kVA_ShipTimerChanged);
+    const void *vecPtr = fnGetIsls(islandsMgr);
+    if (!vecPtr) return 0;
+    uint8_t *const *beg = *(uint8_t *const *const *)vecPtr;
+    uint8_t *const *end = *((uint8_t *const *const *)vecPtr + 1);
+    if (!beg || !end || end <= beg || (uintptr_t)(end - beg) > 32) return 0;
+    NSInteger count = 0;
+    for (uint8_t *const *it = beg; it < end; ++it) {
+        uint8_t *isl = *it;
+        if (!isl) continue;
+        fnSpeed(islandsMgr, (const CMCppString *)(isl + 8), 0.01);
+        count++;
+    }
+    return count;
+}
+
+static inline NSInteger CMNativeMaxSeasonPassOnGameThread(void) {
+    uintptr_t slide = MainImageSlide();
+    uintptr_t listAddr = slide + kVA_ActiveSPList;
+    uint8_t *const *arr = *(uint8_t *const *const *)(listAddr + 0);
+    uint64_t count      = *(const uint64_t *)(listAddr + 8);
+    if (!arr || count == 0 || count > 32) return 0;
+
+    FnSPIsRunning      fnRun  = (FnSPIsRunning)(slide + kVA_SPIsRunning);
+    FnSPActivateTicket fnAct  = (FnSPActivateTicket)(slide + kVA_SPActivateTicket);
+    FnSPGetMaxPoints   fnMaxP = (FnSPGetMaxPoints)(slide + kVA_SPGetMaxPoints);
+
+    NSInteger affected = 0;
+    for (uint64_t i = 0; i < count; i++) {
+        uint8_t *entry = arr[i];
+        if (!entry) continue;
+        if (!fnRun(entry)) continue;
+        uint8_t *spData = *(uint8_t **)(entry + 0x1E8);
+        if (!spData) continue;
+
+        // 1. Natively activate Golden Ticket (sets [spData+0x320]=1 & writes save timestamp)
+        if (spData[0x320] == 0) {
+            fnAct(spData, true, false);
+        }
+        // 2. Push XOR-encoded pass points [spData+0x310] ^ [spData+0x314] past GetMaxPoints
+        int32_t maxPts = fnMaxP(spData + 0x2C8);
+        if (maxPts < 2000) maxPts = 5000;
+        uint32_t targetPts = (uint32_t)(maxPts + 1000);
+        uint32_t xorKey = *(uint32_t *)(spData + 0x314);
+        *(uint32_t *)(spData + 0x310) = targetPts ^ xorKey;
+        affected++;
+    }
+    if (affected > 0) CMMarkGameInfoDirty();
+    return affected;
+}
+
+static inline int32_t CMNativeLevelUpBatchOnGameThread(int32_t targetLevel, int32_t maxStepsThisFrame) {
+    if (targetLevel > 1100) targetLevel = 1100;
+    uint8_t *gi = (uint8_t *)GameInfoPtr();
+    if (!gi) return 0;
+    void *lvlMgr = *(void **)(gi + 0x6F8);
+    if (!lvlMgr) return CMGetLevel();
+
+    uintptr_t slide = MainImageSlide();
+    FnLevelMgrUpdate  fnUpd = (FnLevelMgrUpdate)(slide + kVA_LevelMgrUpdate);
+    FnLevelMgrExpNext fnExp = (FnLevelMgrExpNext)(slide + kVA_LevelMgrExpNext);
+    FnAddExperience   fnAdd = (FnAddExperience)(slide + kVA_AddExperience);
+
+    // Temporarily force Exp multiplier to 1x so every loop advances exactly 1 real level
+    volatile uint8_t *expMultSlot = CMFlagSlotPtr(kFlagExpMult);
+    uint8_t savedMult = *expMultSlot;
+    *expMultSlot = 1;
+
+    CMCppString src;
+    CMInitCppString(&src, "set_level");
+
+    for (int32_t s = 0; s < maxStepsThisFrame; s++) {
+        int32_t cur = CMGetLevel();
+        if (cur >= targetLevel) break;
+        fnUpd(lvlMgr);
+        int64_t need = fnExp(lvlMgr);
+        if (need <= 0) need = 1;
+        if (need > 2000000000LL) need = 2000000000LL;
+        fnAdd(gi, (int32_t)need, &src);
+    }
+
+    *expMultSlot = savedMult;
+    CMSyncShadowIfNeeded("experience", CMGetInt("experience"));
+    CMMarkGameInfoDirty();
+    return CMGetLevel();
+}
+
 // ================= Thread-Safe Game-Thread Command Queue =================
 
 static NSLock *gGameQueueLock = nil;
@@ -461,9 +870,14 @@ static void CMGameThreadTick(void) {
 
 static void CMInstallGameThreadHookPtr(void) {
     CMInitGameThreadQueue();
-    *(uintptr_t *)(MainImageSlide() + kVA_TickCallbackSlot) = (uintptr_t)&CMGameThreadTick;
+    uintptr_t slide = MainImageSlide();
+    *(uintptr_t *)(slide + kVA_TickCallbackSlot) = (uintptr_t)&CMGameThreadTick;
+    // Install v6.0 SP_Boost* C++ bridge callbacks
+    *(uintptr_t *)(slide + kVA_SPActiveSlot)     = (uintptr_t)&CMHook_SPIsBoostActive;
+    *(uintptr_t *)(slide + kVA_SPLevelSlot)      = (uintptr_t)&CMHook_SPGetBoostLevel;
+    *(uintptr_t *)(slide + kVA_SPValueSlot)      = (uintptr_t)&CMHook_SPGetBoostValue;
     // Arm one bootstrap tick so the very first frame activates gGameThreadTickCount > 0 and clears flag to 0.
-    *(volatile uint8_t *)(MainImageSlide() + kVA_TickPendingFlag) = 1;
+    *(volatile uint8_t *)(slide + kVA_TickPendingFlag) = 1;
 }
 
 static void CMEnqueueOnGameThread(dispatch_block_t blk, dispatch_block_t fallbackIfNotInWorld) {
@@ -1432,7 +1846,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
 
 - (void)setFlagByte:(NSInteger)idx value:(uint8_t)val persist:(BOOL)persist {
     if (idx < 0 || idx >= kFlagCount) return;
-    FlagTablePtr()[idx] = val;
+    *CMFlagSlotPtr(idx) = val;
     if (persist) {
         NSMutableDictionary *prefs = [self loadModPrefs];
         prefs[[self defaultsKeyForFlag:idx]] = @(val);
@@ -1578,7 +1992,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     [panel addSubview:header];
 
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(14, 9, w - 92, 22)];
-    title.text = @"Township 41.0.0 v5.3 真同步版";
+    title.text = @"Township 41.0.0 v6.0 顶级黑科技";
     title.textColor = [UIColor whiteColor];
     title.font = [UIFont boldSystemFontOfSize:14.0];
     [header addSubview:title];
@@ -1601,7 +2015,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     [closeBtn addTarget:self action:@selector(togglePanel) forControlEvents:UIControlEventTouchUpInside];
     [header addSubview:closeBtn];
 
-    UISegmentedControl *tabs = [[UISegmentedControl alloc] initWithItems:@[@"功能(15)", @"数值修改", @"洗白补给", @"新开局/存档"]];
+    UISegmentedControl *tabs = [[UISegmentedControl alloc] initWithItems:@[@"功能(24)", @"数值/等级", @"顶级黑科技", @"新开局/存档"]];
     tabs.frame = CGRectMake(12, 40, w - 24, 28);
     tabs.selectedSegmentIndex = 0;
     if (@available(iOS 13.0, *)) {
@@ -1626,6 +2040,15 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     NSArray<NSDictionary *> *toggleDefs = @[
         @{@"t": @"防封 0 消耗模式 (强烈推荐)",    @"d": @"开:花钱顶栏0扣不暴涨 / 关:花钱反加",    @"i": @(kFlagSafeZeroSpend), @"hi": @1},
         @{@"t": @"深度防封禁护盾 (31处拦截)",     @"d": @"反作弊/CWv2/上报/封号/包名伪装常驻",    @"i": @(kFlagBypassAC),      @"hi": @1},
+        @{@"t": @"植物种植 & 畜牧 99% 秒成熟",    @"d": @"作物种植与畜牧场全系加速99%秒收",      @"i": @(kFlagSpeedHarvest),  @"hi": @3},
+        @{@"t": @"工厂订单 99% 秒生产 (40工厂)",  @"d": @"全部工厂加工时间缩减99%瞬间完成",      @"i": @(kFlagSpeedFactory),  @"hi": @3},
+        @{@"t": @"火车 & 飞机 99% 秒到+双倍材",   @"d": @"火车飞机往返加速99% + 火车双倍建材",   @"i": @(kFlagSpeedTrainAir), @"hi": @3},
+        @{@"t": @"海岛轮船 99% 秒返航",           @"d": @"发船航行时间缩减99% (1秒即刻返港)",    @"i": @(kFlagSpeedIsland),   @"hi": @3},
+        @{@"t": @"建筑建造 99% 秒建成",           @"d": @"新建筑/扩地建造时间直减99%秒成",       @"i": @(kFlagSpeedBuild),    @"hi": @3},
+        @{@"t": @"直升机订单金币 1000% (10倍)",   @"d": @"通行证黑科技：直升机金币收益直接x10",  @"i": @(kFlagHeliCoins10x),  @"hi": @3},
+        @{@"t": @"黄金通行证解锁 & 全特权生效",   @"d": @"免费开黄金券+市场2倍商品/矿井/实验室", @"i": @(kFlagGoldenPass),    @"hi": @3},
+        @{@"t": @"全皮肤解锁 (火车/船/机/港/镇)", @"d": @"全部限定/赛季皮肤直接拥有自由切换",    @"i": @(kFlagAllSkins),      @"hi": @3},
+        @{@"t": @"全头像框 / 彩色字体 / 徽章",    @"d": @"解锁全部黄金框、炫彩昵称与所有徽章",   @"i": @(kFlagAllProfile),    @"hi": @3},
         @{@"t": @"无视余额 0 元购 / 免费秒加速",  @"d": @"开启自动联动0消耗，秒买秒加速不扣钱",    @"i": @(kFlagFreeShop),      @"hi": @2},
         @{@"t": @"三消无限步数 (绝不卡结算)",     @"d": @"走棋不扣剩余步数，通关正常结算奖励",    @"i": @(kFlagInfMoves),      @"hi": @2},
         @{@"t": @"三消局内道具无限免费",          @"d": @"锤子/手套/十字锤/大锤 0个也能无限点",   @"i": @(kFlagFreeBoosters),  @"hi": @2},
@@ -1636,7 +2059,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
         @{@"t": @"活动/赛舟/通行证币免扣/反加",   @"d": @"Event / Regata / SP 同步受控",          @"i": @(kFlagSpendEvent),    @"hi": @0},
         @{@"t": @"仓库商品消耗不减",              @"d": @"农作物/工厂产品只增不减",               @"i": @(kFlagBarnProdNoDec), @"hi": @0},
         @{@"t": @"建筑与扩地材料不减",            @"d": @"砖/玻璃/板/钉/锤/斧/镐等不扣",          @"i": @(kFlagBarnMatNoDec),  @"hi": @0},
-        @{@"t": @"无限仓库容量 (999万)",          @"d": @"仓库上限锁定 9,999,999 (不改存档)",     @"i": @(kFlagUnlimBarn),     @"hi": @0},
+        @{@"t": @"无限仓库容量 (扩容1万倍/999万)",@"d": @"仓库上限锁定 9,999,999 (不改存档)",     @"i": @(kFlagUnlimBarn),     @"hi": @0},
         @{@"t": @"城镇人口上限解锁 (99.9万)",     @"d": @"免堆社区建筑，直接解锁全部工厂/扩地",   @"i": @(kFlagUnlimPop),      @"hi": @2},
         @{@"t": @"金币与绿钞 10 倍收益",          @"d": @"收获/订单/奖励自动 x10 (按需开启)",     @"i": @(kFlagGain10x),       @"hi": @0},
     ];
@@ -1649,6 +2072,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
         UIView *row = [[UIView alloc] initWithFrame:CGRectMake(14, rowY, w - 28, 46)];
         row.backgroundColor = (hi == 1)
             ? [UIColor colorWithRed:0.10 green:0.20 blue:0.16 alpha:1.0]
+            : (hi == 3) ? [UIColor colorWithRed:0.22 green:0.16 blue:0.08 alpha:1.0]
             : (hi == 2) ? [UIColor colorWithRed:0.12 green:0.16 blue:0.24 alpha:1.0]
                         : [UIColor colorWithWhite:0.14 alpha:1.0];
         row.layer.cornerRadius = 8;
@@ -1657,6 +2081,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
         lbl.text = def[@"t"];
         lbl.textColor = (hi == 1)
             ? [UIColor colorWithRed:0.55 green:0.98 blue:0.72 alpha:1.0]
+            : (hi == 3) ? [UIColor colorWithRed:1.00 green:0.84 blue:0.38 alpha:1.0]
             : (hi == 2) ? [UIColor colorWithRed:0.65 green:0.88 blue:1.00 alpha:1.0]
                         : [UIColor whiteColor];
         lbl.font = [UIFont boldSystemFontOfSize:13];
@@ -1671,7 +2096,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
         UISwitch *sw = [[UISwitch alloc] initWithFrame:CGRectMake(w - 28 - 60, 7, 51, 31)];
         sw.tag = idx;
         sw.onTintColor = [UIColor colorWithRed:0.18 green:0.75 blue:0.42 alpha:1.0];
-        sw.on = (FlagTablePtr()[idx] != 0);
+        sw.on = (*CMFlagSlotPtr(idx) != 0);
         [sw addTarget:self action:@selector(onToggleSwitch:) forControlEvents:UIControlEventValueChanged];
         [row addSubview:sw];
         [self.switches addObject:sw];
@@ -1692,7 +2117,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
 
     UISegmentedControl *expSeg = [[UISegmentedControl alloc] initWithItems:@[@"1x (原版)", @"2x", @"5x", @"10x"]];
     expSeg.frame = CGRectMake(10, 25, w - 48, 25);
-    uint8_t curMult = FlagTablePtr()[kFlagExpMult];
+    uint8_t curMult = *CMFlagSlotPtr(kFlagExpMult);
     expSeg.selectedSegmentIndex = (curMult == 2) ? 1 : (curMult == 5) ? 2 : (curMult >= 10) ? 3 : 0;
     if (@available(iOS 13.0, *)) {
         expSeg.selectedSegmentTintColor = [UIColor colorWithRed:0.48 green:0.30 blue:0.82 alpha:1.0];
@@ -1795,7 +2220,29 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
                                                action:NSSelectorFromString(item[@"s"])]];
     }
 
-    CGFloat cy = gy + 3 * 34 + 6;
+    CGFloat ly = gy + 3 * 34 + 6;
+    UILabel *lvlTitle = [[UILabel alloc] initWithFrame:CGRectMake(14, ly, w - 28, 18)];
+    lvlTitle.text = @"真实等级定制 (最高1100级 · 官方set_level同步经验不封号)";
+    lvlTitle.textColor = [UIColor colorWithRed:1.0 green:0.84 blue:0.38 alpha:1.0];
+    lvlTitle.font = [UIFont boldSystemFontOfSize:11];
+    [rScroll addSubview:lvlTitle];
+    ly += 22;
+
+    [rScroll addSubview:[self makeButtonWithFrame:CGRectMake(14, ly, halfW, 29)
+                                            title:@"真实 +10 级"
+                                            color:teal
+                                           action:@selector(onLevelPlus10)]];
+    [rScroll addSubview:[self makeButtonWithFrame:CGRectMake(14 + halfW + 8, ly, halfW, 29)
+                                            title:@"真实 +50 级"
+                                            color:rose
+                                           action:@selector(onLevelPlus50)]];
+    ly += 34;
+    [rScroll addSubview:[self makeButtonWithFrame:CGRectMake(14, ly, w - 28, 30)
+                                            title:@"直达上方输入框目标等级 (1~1100级)"
+                                            color:[UIColor colorWithRed:0.74 green:0.42 blue:0.10 alpha:1.0]
+                                           action:@selector(onLevelSetTarget)]];
+
+    CGFloat cy = ly + 38;
     UITextField *ck = [[UITextField alloc] initWithFrame:CGRectMake(14, cy, w - 28, 28)];
     ck.backgroundColor = [UIColor colorWithWhite:0.18 alpha:1.0];
     ck.textColor = [UIColor whiteColor];
@@ -1837,24 +2284,35 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     kScroll.alwaysBounceVertical = YES;
 
     UILabel *kHint = [[UILabel alloc] initWithFrame:CGRectMake(14, 2, w - 28, 34)];
-    kHint.text = @"已升级游戏线程原生发放与真实材料表，点完主界面和仓库立即生效";
-    kHint.textColor = [UIColor colorWithWhite:0.78 alpha:1.0];
-    kHint.font = [UIFont systemFontOfSize:11];
+    kHint.text = @"v6.0 顶级套餐全量原生直刷：7种券、三色宝石、珠子、40工厂/火车/海岛满级、通行证全奖";
+    kHint.textColor = [UIColor colorWithRed:1.0 green:0.88 blue:0.48 alpha:1.0];
+    kHint.font = [UIFont boldSystemFontOfSize:11];
     kHint.numberOfLines = 2;
     [kScroll addSubview:kHint];
 
+    UIColor *gold   = [UIColor colorWithRed:0.80 green:0.50 blue:0.08 alpha:1.0];
+    UIColor *crimson= [UIColor colorWithRed:0.72 green:0.16 blue:0.26 alpha:1.0];
+    UIColor *emerald= [UIColor colorWithRed:0.10 green:0.58 blue:0.38 alpha:1.0];
+    UIColor *indigo = [UIColor colorWithRed:0.28 green:0.32 blue:0.78 alpha:1.0];
     NSArray<NSDictionary *> *kits = @[
-        @{@"t": @"一键官方级深度洗白 (清29键+7影子+GHash)",  @"s": @"onKitCleanBan",   @"c": [UIColor colorWithRed:0.10 green:0.62 blue:0.42 alpha:1.0]},
-        @{@"t": @"全仓库真实材料/建材/工具/矿具 各+100 (真表)", @"s": @"onKitAllRealMats",@"c": [UIColor colorWithRed:0.12 green:0.52 blue:0.86 alpha:1.0]},
-        @{@"t": @"防封安全富豪包 (金币+200K & 绿钞+10K)",    @"s": @"onKitRich",       @"c": amber},
-        @{@"t": @"仓库升级三件套 +100 (nailMat/hammer/paint)", @"s": @"onKitBarnUp",  @"c": green},
-        @{@"t": @"社区建材三件套 +100 (Brick/Glass/Plita)",   @"s": @"onKitCommunity",  @"c": [UIColor colorWithRed:0.64 green:0.34 blue:0.18 alpha:1.0]},
-        @{@"t": @"矿山工具三件套 +100 (pick/axe/TNT/炸药)",   @"s": @"onKitMine",       @"c": [UIColor colorWithRed:0.45 green:0.35 blue:0.22 alpha:1.0]},
-        @{@"t": @"扩地与高级工具 +100 (m1~m3/drill/saw/镐)",  @"s": @"onKitExpand",     @"c": teal},
-        @{@"t": @"三消全套开局+局内道具 +50 (锤/手套/炸弹)",   @"s": @"onKitM3Boosts",   @"c": purple},
-        @{@"t": @"探险能量 +500 & 三消体力 +50",              @"s": @"onKitEnergyLife", @"c": rose},
-        @{@"t": @"全套金属锭 +100 (铜/银/金/白金·自动校验)",   @"s": @"onKitBullions",   @"c": blue},
-        @{@"t": @"四叶草/宝石/礼券 +100 & 活动币各 +50K",     @"s": @"onKitEvents",     @"c": [UIColor colorWithRed:0.28 green:0.42 blue:0.72 alpha:1.0]},
+        @{@"t": @"一键 268 顶级全满套餐 (全币/全券/满级/通行证/99%加速)", @"s": @"onKitUltimate268",       @"c": crimson},
+        @{@"t": @"一键当前赛季通行证黄金券 + 满级直接领全奖",              @"s": @"onKitSeasonPassMax",     @"c": gold},
+        @{@"t": @"一键 40 工厂 + 3 火车 + 4 海岛全满级 (永久存档)",        @"s": @"onKitMaxAllIndustry",    @"c": indigo},
+        @{@"t": @"一键全部在途海岛轮船 99% 秒返航",                       @"s": @"onKitSpeedInFlightShips",@"c": teal},
+        @{@"t": @"全套 7 种券各 +1000 (装货/商人/工厂/火车/海岛/扩地/仓库)",@"s": @"onKitAll7Coupons",       @"c": [UIColor colorWithRed:0.12 green:0.48 blue:0.84 alpha:1.0]},
+        @{@"t": @"土地全开专包: 扩地券 +1000 & 扩地铲斧锯 +1000",          @"s": @"onKitLandExpandPack",    @"c": emerald},
+        @{@"t": @"红/绿/蓝三色宝石各 +1000 (gem1~3 · 不占仓库)",           @"s": @"onKit3ColorGems",        @"c": purple},
+        @{@"t": @"珠子(珍珠) +1000 & 四叶草/宝石/礼券 +1000",              @"s": @"onKitPearlsAndClover",   @"c": rose},
+        @{@"t": @"全仓库真实材料/建材/工具/矿具 各+1000 (动态真表)",        @"s": @"onKitAllRealMats",       @"c": [UIColor colorWithRed:0.14 green:0.54 blue:0.74 alpha:1.0]},
+        @{@"t": @"消消乐全套道具 +1000 & 探险能量+1000/体力+100",          @"s": @"onKitM3Boosts",          @"c": [UIColor colorWithRed:0.56 green:0.24 blue:0.68 alpha:1.0]},
+        @{@"t": @"全套金属锭 +1000 (铜/银/金/白金 · 自动同步影子)",         @"s": @"onKitBullions",          @"c": blue},
+        @{@"t": @"一键官方级深度洗白 (清29封号键 + 7影子 + GHash对齐)",     @"s": @"onKitCleanBan",          @"c": [UIColor colorWithRed:0.10 green:0.62 blue:0.42 alpha:1.0]},
+        @{@"t": @"富豪货币包 (金币+5000万 & 绿钞+5000万 · 平账OK)",        @"s": @"onKitRich",              @"c": amber},
+        @{@"t": @"仓库升级三件套 +1000 (nailMat/hammer/paint)",           @"s": @"onKitBarnUp",            @"c": green},
+        @{@"t": @"社区建材三件套 +1000 (Brick/Glass/Plita)",              @"s": @"onKitCommunity",         @"c": [UIColor colorWithRed:0.64 green:0.34 blue:0.18 alpha:1.0]},
+        @{@"t": @"矿山工具三件套 +1000 (pick/axe/TNT/炸药)",              @"s": @"onKitMine",              @"c": [UIColor colorWithRed:0.45 green:0.35 blue:0.22 alpha:1.0]},
+        @{@"t": @"工具交换建筑工具 +1000 (drill/powersaw/jackhammer)",     @"s": @"onKitExpand",            @"c": [UIColor colorWithRed:0.18 green:0.46 blue:0.56 alpha:1.0]},
+        @{@"t": @"活动/赛舟/通行证币各 +100K & 探险能量 +500",             @"s": @"onKitEvents",            @"c": [UIColor colorWithRed:0.28 green:0.42 blue:0.72 alpha:1.0]},
     ];
     CGFloat ky = 40;
     for (NSDictionary *k in kits) {
@@ -1886,7 +2344,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     toast.textColor = [UIColor colorWithRed:1.0 green:0.86 blue:0.40 alpha:1.0];
     toast.font = [UIFont monospacedSystemFontOfSize:10.5 weight:UIFontWeightMedium];
     toast.textAlignment = NSTextAlignmentCenter;
-    toast.text = @"v5.3 Ready | 游戏线程原生直刷 + 真实材料表 + 多档切换";
+    toast.text = @"v6.0 Ready | 99%全系加速 + 满级工厂火车海岛 + 通行证/全券/皮肤";
     self.toastLabel = toast;
     [panel addSubview:toast];
 
@@ -2357,7 +2815,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
         [sw setOn:on animated:YES];
         [self setFlagByte:sw.tag value:(on ? 1 : 0) persist:YES];
     }
-    [self showToast:@"防封推荐全开 (0消耗+0元购+三消+探险+人口+仓库)"];
+    [self showToast:@"v6.0 黑科技推荐全开 (99%全系加速+直升机10x+通行证+皮肤+0元购)"];
 }
 
 - (void)onAllTogglesOff {
@@ -2482,6 +2940,56 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
 - (void)onRegataCash { [self applyKey:"RegataCash" label:@"RegataCash"]; }
 - (void)onSPCash     { [self applyKey:"SPCash"     label:@"SPCash"]; }
 
+// ================= v6.0 Real Level Customizer (up to Lv.1100, synced exp) =================
+
+- (void)runLevelUpToTarget:(int32_t)targetLvl {
+    if (targetLvl > 1100) targetLvl = 1100;
+    if (targetLvl < 1) targetLvl = 1;
+    CMEnqueueOnGameThread(^{
+        int32_t now = CMNativeLevelUpBatchOnGameThread(targetLvl, 10);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self refreshStatus];
+            if (now < targetLvl) {
+                [self showToast:[NSString stringWithFormat:@"正在真实升级: Lv.%d -> 目标 Lv.%d ...", now, targetLvl]];
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{
+                    [self runLevelUpToTarget:targetLvl];
+                });
+            } else {
+                [self showToast:[NSString stringWithFormat:@"真实等级定制完成: 当前 Lv.%d (经验与影子已同步)", now]];
+            }
+        });
+    }, ^{
+        [self showToast:@"请先进入主城镇地图后再进行真实等级定制"];
+    });
+}
+
+- (void)onLevelPlus10 {
+    int32_t cur = CMGetLevel();
+    int32_t dst = MIN(1100, cur + 10);
+    [self runLevelUpToTarget:dst];
+}
+
+- (void)onLevelPlus50 {
+    int32_t cur = CMGetLevel();
+    int32_t dst = MIN(1100, cur + 50);
+    [self runLevelUpToTarget:dst];
+}
+
+- (void)onLevelSetTarget {
+    int64_t val = [self inputAmount];
+    if (val < 1 || val > 1100) {
+        [self showToast:@"请在上方输入框填入 1 ~ 1100 的目标等级"];
+        return;
+    }
+    int32_t cur = CMGetLevel();
+    if ((int32_t)val <= cur) {
+        [self showToast:[NSString stringWithFormat:@"当前已 Lv.%d，请输入高于当前等级的数字 (<=1100)", cur]];
+        return;
+    }
+    [self runLevelUpToTarget:(int32_t)val];
+}
+
 - (void)onCustomRead {
     [self.customKeyField resignFirstResponder];
     NSString *k = [self.customKeyField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
@@ -2532,6 +3040,159 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     });
 }
 
+- (void)onKitUltimate268 {
+    // Enable all v6.0 Black-Tech live switches immediately
+    NSArray<NSNumber *> *enableFlags = @[
+        @(kFlagSafeZeroSpend), @(kFlagBypassAC), @(kFlagSpendCash), @(kFlagSpendCoins),
+        @(kFlagSpendEvent), @(kFlagBarnProdNoDec), @(kFlagBarnMatNoDec), @(kFlagUnlimBarn),
+        @(kFlagUnlimPop), @(kFlagSpeedHarvest), @(kFlagSpeedBuild), @(kFlagSpeedFactory),
+        @(kFlagSpeedTrainAir), @(kFlagSpeedIsland), @(kFlagHeliCoins10x),
+        @(kFlagGoldenPass), @(kFlagAllSkins), @(kFlagAllProfile)
+    ];
+    for (NSNumber *fn in enableFlags) {
+        [self setFlagByte:fn.integerValue value:1 persist:YES];
+        [self syncSwitchUIForFlag:fn.integerValue on:YES];
+    }
+
+    CMEnqueueOnGameThread(^{
+        // 1. 1亿金币 + 1亿绿钞 (原生顶栏同步 + 账本平账)
+        CMNativeApplyCoinsOnGameThread(100000000LL, NO);
+        CMNativeApplyCashOnGameThread(100000000LL, NO);
+        // 2. 全套 7 种券各 +1000
+        CMNativeAddAll7CouponsOnGameThread(1000);
+        // 3. 三色宝石各 +1000 + 珠子 +1000 + 四叶草/礼券 +1000
+        CMNativeAdd3GemsOnGameThread(1000);
+        CMNativeApplyMaterialOnGameThread("pearlCounter", 1000, NO);
+        CMNativeApplyMaterialOnGameThread("cloverCounter", 1000, NO);
+        CMNativeApplyMaterialOnGameThread("couponsCounter", 1000, NO);
+        // 4. 全仓库真实材料/矿具/建材/扩地 +1000 (动态真表)
+        NSInteger nMats = CMNativeAddAllEngineMaterialsOnGameThread(1000);
+        // 5. 金属锭 + 消消乐全套道具各 +1000
+        static const char *kExtras[] = {
+            "BronzeBullionCounter", "SilverBullionCounter", "GoldBullionCounter", "PlatinumBullionCounter",
+            "m3_boosts_HammerBonus", "m3_boosts_Glove", "m3_boosts_HammerCross", "m3_boosts_MalletBooster",
+            "m3_boosts_rocket", "m3_boosts_bomb", "m3_boosts_lightning",
+            "m1", "m2", "m3", "pick", "axe", "TNT", "Dynamite",
+            "nailMat", "hammerMat", "paintRedMat", "Brick", "Glass", "Plita",
+            "drill", "powersaw", "jackhammer"
+        };
+        for (size_t i = 0; i < sizeof(kExtras)/sizeof(kExtras[0]); i++) {
+            CMNativeApplyMaterialOnGameThread(kExtras[i], 1000, NO);
+        }
+        // 6. 40工厂 + 3火车 + 4海岛全满级 + 在途船只秒返航
+        NSInteger nF = 0, nT = 0, nI = 0;
+        CMNativeMaxAllUpgradesOnGameThread(&nF, &nT, &nI);
+        CMNativeSpeedUpInFlightShipsOnGameThread();
+        // 7. 当前赛季通行证激活黄金券 + 满级
+        NSInteger nSP = CMNativeMaxSeasonPassOnGameThread();
+        // 8. 深度洗白 + UI 刷新
+        CMDeepSanitizeCheaterSave();
+        CMNotifyMaterialUIUpdate();
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self refreshStatus];
+            [self showToast:[NSString stringWithFormat:
+                @"268顶级全满OK! 材料%ld种+7券+满级(厂%ld/车%ld/岛%ld)+通行证%ld",
+                (long)nMats, (long)nF, (long)nT, (long)nI, (long)nSP]];
+        });
+    }, ^{
+        [self showToast:@"请先进入主城镇地图后再点击 268 顶级全满套餐"];
+    });
+}
+
+- (void)onKitSeasonPassMax {
+    [self setFlagByte:kFlagGoldenPass value:1 persist:YES];
+    [self syncSwitchUIForFlag:kFlagGoldenPass on:YES];
+    CMEnqueueOnGameThread(^{
+        NSInteger n = CMNativeMaxSeasonPassOnGameThread();
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (n > 0) {
+                [self showToast:[NSString stringWithFormat:@"通行证已激活黄金券并拉满(%ld个赛季)，打开通行证直接领全奖！", (long)n]];
+            } else {
+                [self showToast:@"已开黄金通行证特权(未检测到进行中赛季，请进入主城刷新)"];
+            }
+        });
+    }, ^{
+        [self showToast:@"请先进入主城镇界面后再点击通行证满级"];
+    });
+}
+
+- (void)onKitMaxAllIndustry {
+    CMEnqueueOnGameThread(^{
+        NSInteger nF = 0, nT = 0, nI = 0;
+        CMNativeMaxAllUpgradesOnGameThread(&nF, &nT, &nI);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self showToast:[NSString stringWithFormat:@"已原生升满: 工厂%ld座 / 火车%ld列 / 海岛%ld个 (永久存档)", (long)nF, (long)nT, (long)nI]];
+        });
+    }, ^{
+        [self showToast:@"请先进入主城镇地图后再一键升满工厂/火车/海岛"];
+    });
+}
+
+- (void)onKitSpeedInFlightShips {
+    [self setFlagByte:kFlagSpeedIsland value:1 persist:YES];
+    [self syncSwitchUIForFlag:kFlagSpeedIsland on:YES];
+    CMEnqueueOnGameThread(^{
+        NSInteger n = CMNativeSpeedUpInFlightShipsOnGameThread();
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self showToast:[NSString stringWithFormat:@"已对 %ld 个海岛在途船只执行 99%% 秒返航并开启海岛加速开关", (long)n]];
+        });
+    }, ^{
+        [self showToast:@"已开启海岛99%秒返航开关 (进城后新发船只自动秒返)"];
+    });
+}
+
+- (void)onKitAll7Coupons {
+    CMEnqueueOnGameThread(^{
+        CMNativeAddAll7CouponsOnGameThread(1000);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self showToast:@"全套 7 种券各 +1000 OK (装货/商人/厂/车/岛/扩地/仓库)"];
+        });
+    }, ^{
+        [self showToast:@"请先进入主城镇地图后再发放全套7种券"];
+    });
+}
+
+- (void)onKitLandExpandPack {
+    [self setFlagByte:kFlagSpeedBuild value:1 persist:YES];
+    [self syncSwitchUIForFlag:kFlagSpeedBuild on:YES];
+    CMEnqueueOnGameThread(^{
+        CMCppString src;
+        CMInitCppString(&src, "reward");
+        FnAddFreeCoupon fnExp = (FnAddFreeCoupon)(MainImageSlide() + kVA_AddExpandCoupon);
+        fnExp(GameInfoPtr(), 1000, &src);
+        CMNativeApplyMaterialOnGameThread("m1", 1000, NO);
+        CMNativeApplyMaterialOnGameThread("m2", 1000, NO);
+        CMNativeApplyMaterialOnGameThread("m3", 1000, NO);
+        CMNotifyMaterialUIUpdate();
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self showToast:@"土地全开专包OK: 扩地券+1000 + 铲斧锯+1000 + 已开建造99%秒开"];
+        });
+    }, ^{
+        [self showToast:@"请先进入主城镇地图后再领取土地全开专包"];
+    });
+}
+
+- (void)onKit3ColorGems {
+    CMEnqueueOnGameThread(^{
+        CMNativeAdd3GemsOnGameThread(1000);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self showToast:@"红/绿/蓝三色宝石各 +1000 OK (不占仓库容量)"];
+        });
+    }, ^{
+        CMSetInt("gem1", CMGetInt("gem1") + 1000);
+        CMSetInt("gem2", CMGetInt("gem2") + 1000);
+        CMSetInt("gem3", CMGetInt("gem3") + 1000);
+        [self showToast:@"红/绿/蓝三色宝石各 +1000 OK"];
+    });
+}
+
+- (void)onKitPearlsAndClover {
+    [self runMaterialKit:@[@"pearlCounter", @"cloverCounter", @"gemsCounter", @"couponsCounter"]
+                   delta:1000
+                   toast:@"珠子(珍珠)/四叶草/宝石/礼券 各 +1000 OK"];
+}
+
 - (void)onKitCleanBan {
     CMEnqueueOnGameThread(^{
         CMDeepSanitizeCheaterSave();
@@ -2546,10 +3207,10 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
 
 - (void)onKitAllRealMats {
     CMEnqueueOnGameThread(^{
-        NSInteger n = CMNativeAddAllEngineMaterialsOnGameThread(100);
+        NSInteger n = CMNativeAddAllEngineMaterialsOnGameThread(1000);
         dispatch_async(dispatch_get_main_queue(), ^{
             if (n > 0) {
-                [self showToast:[NSString stringWithFormat:@"真表发放成功: 全部 %ld 种仓库材料/工具各 +100", (long)n]];
+                [self showToast:[NSString stringWithFormat:@"真表发放成功: 全部 %ld 种仓库材料/工具各 +1000", (long)n]];
             } else {
                 [self showToast:@"请先进入主城镇地图后再点击全材料真表发放"];
             }
@@ -2561,51 +3222,64 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
 
 - (void)onKitRich {
     CMEnqueueOnGameThread(^{
-        int64_t c = CMNativeApplyCoinsOnGameThread(200000, NO);
-        int64_t k = CMNativeApplyCashOnGameThread(10000, NO);
+        int64_t c = CMNativeApplyCoinsOnGameThread(50000000LL, NO);
+        int64_t k = CMNativeApplyCashOnGameThread(50000000LL, NO);
         dispatch_async(dispatch_get_main_queue(), ^{
             [self refreshStatus];
-            [self showToast:[NSString stringWithFormat:@"已直刷富豪包: 金币=%lld 绿钞=%lld", c, k]];
+            [self showToast:[NSString stringWithFormat:@"富豪包OK: 金币=%lld 绿钞=%lld (平账OK)", c, k]];
         });
     }, ^{
-        CMSetInt("money", CMGetInt("money") + 200000);
-        int64_t k = CMGetInt("moneyCash") + 10000;
+        CMSetInt("money", CMGetInt("money") + 50000000LL);
+        int64_t k = CMGetInt("moneyCash") + 50000000LL;
         CMSetInt("moneyCash", k);
         CMRebalanceCashLedger(k);
         [self refreshStatus];
-        [self showToast:@"安全包: +200K Coins, +10K Cash (平账OK)"];
+        [self showToast:@"富豪包: +5000万 Coins, +5000万 Cash (平账OK)"];
     });
 }
 
 - (void)onKitBarnUp {
     [self runMaterialKit:@[@"nailMat", @"hammerMat", @"paintRedMat"]
-                   delta:100
-                   toast:@"仓库升级三件套各 +100 (nailMat/hammerMat/paintRedMat)"];
+                   delta:1000
+                   toast:@"仓库升级三件套各 +1000 (nailMat/hammerMat/paintRedMat)"];
 }
 
 - (void)onKitCommunity {
     [self runMaterialKit:@[@"Brick", @"Glass", @"Plita"]
-                   delta:100
-                   toast:@"社区建材三件套各 +100 (Brick/Glass/Plita)"];
+                   delta:1000
+                   toast:@"社区建材三件套各 +1000 (Brick/Glass/Plita)"];
 }
 
 - (void)onKitMine {
     [self runMaterialKit:@[@"pick", @"axe", @"TNT", @"Dynamite", @"pickaxeMine"]
-                   delta:100
-                   toast:@"矿山工具包各 +100 (pick/axe/TNT/Dynamite)"];
+                   delta:1000
+                   toast:@"矿山工具包各 +1000 (pick/axe/TNT/Dynamite)"];
 }
 
 - (void)onKitExpand {
     [self runMaterialKit:@[@"m1", @"m2", @"m3", @"drill", @"powersaw", @"jackhammer"]
-                   delta:100
-                   toast:@"扩地(m1/m2/m3·同步影子)与社区高级工具各 +100"];
+                   delta:1000
+                   toast:@"扩地(m1/m2/m3·同步影子)与工具交换钻头/电锯/电钻各 +1000"];
 }
 
 - (void)onKitM3Boosts {
-    [self runMaterialKit:@[
-        @"m3_boosts_HammerBonus", @"m3_boosts_Glove", @"m3_boosts_HammerCross",
-        @"m3_boosts_MalletBooster", @"m3_boosts_rocket", @"m3_boosts_bomb", @"m3_boosts_lightning"
-    ] delta:50 toast:@"三消全套开局+局内道具各 +50"];
+    CMEnqueueOnGameThread(^{
+        NSArray<NSString *> *keys = @[
+            @"m3_boosts_HammerBonus", @"m3_boosts_Glove", @"m3_boosts_HammerCross",
+            @"m3_boosts_MalletBooster", @"m3_boosts_rocket", @"m3_boosts_bomb", @"m3_boosts_lightning"
+        ];
+        for (NSString *k in keys) {
+            CMNativeApplyMaterialOnGameThread(k.UTF8String, 1000, NO);
+        }
+        CMNativeApplyGenericKeyOnGameThread("expeditionEnergy", 1000, NO);
+        CMNativeApplyGenericKeyOnGameThread("match3LifeCounter", 100, NO);
+        CMNotifyMaterialUIUpdate();
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self showToast:@"消消乐全套道具各 +1000 & 探险能量+1000 / 体力+100 OK"];
+        });
+    }, ^{
+        [self showToast:@"请先进入主城镇界面后再发放消消乐道具"];
+    });
 }
 
 - (void)onKitEnergyLife {
@@ -2628,30 +3302,24 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     [self runMaterialKit:@[
         @"BronzeBullionCounter", @"SilverBullionCounter",
         @"GoldBullionCounter", @"PlatinumBullionCounter"
-    ] delta:100 toast:@"铜/银/金/白金锭各 +100 (影子校验已同步)"];
+    ] delta:1000 toast:@"铜/银/金/白金锭各 +1000 (影子校验已同步)"];
 }
 
 - (void)onKitEvents {
     CMEnqueueOnGameThread(^{
-        CMNativeApplyMaterialOnGameThread("cloverCounter", 100, NO);
-        CMNativeApplyMaterialOnGameThread("gemsCounter",   100, NO);
-        CMNativeApplyMaterialOnGameThread("couponsCounter",100, NO);
-        CMNativeApplyGenericKeyOnGameThread("EventCash",   50000, NO);
-        CMNativeApplyGenericKeyOnGameThread("RegataCash",  50000, NO);
-        CMNativeApplyGenericKeyOnGameThread("SPCash",      50000, NO);
-        CMNotifyMaterialUIUpdate();
+        CMNativeApplyGenericKeyOnGameThread("EventCash",  100000, NO);
+        CMNativeApplyGenericKeyOnGameThread("RegataCash", 100000, NO);
+        CMNativeApplyGenericKeyOnGameThread("SPCash",     100000, NO);
+        CMNativeApplyGenericKeyOnGameThread("expeditionEnergy", 500, NO);
         dispatch_async(dispatch_get_main_queue(), ^{
             [self refreshStatus];
-            [self showToast:@"四叶草/宝石/礼券+100 & 活动币各+50K"];
+            [self showToast:@"活动/赛舟/通行证币各 +100K & 探险能量 +500 OK"];
         });
     }, ^{
-        CMSetInt("cloverCounter",  CMGetInt("cloverCounter") + 100);
-        CMSetInt("gemsCounter",    CMGetInt("gemsCounter") + 100);
-        CMSetInt("couponsCounter", CMGetInt("couponsCounter") + 100);
-        CMSetInt("EventCash",      CMGetInt("EventCash") + 50000);
-        CMSetInt("RegataCash",     CMGetInt("RegataCash") + 50000);
-        CMSetInt("SPCash",         CMGetInt("SPCash") + 50000);
-        [self showToast:@"四叶草/宝石/礼券+100 & 活动币各+50K"];
+        CMSetInt("EventCash",  CMGetInt("EventCash") + 100000);
+        CMSetInt("RegataCash", CMGetInt("RegataCash") + 100000);
+        CMSetInt("SPCash",     CMGetInt("SPCash") + 100000);
+        [self showToast:@"活动/赛舟/通行证币各 +100K OK"];
     });
 }
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 r"""
-Township (梦想城镇) v41.0.0 IPA Patcher & Stealth Dylib Injector (v5.3 GameThread Native Sync & Real Keys).
+Township (梦想城镇) v41.0.0 IPA Patcher & Stealth Dylib Injector (v6.0 Ultimate Black-Tech Edition).
 
 v5.0 Complete Architecture:
   1) Permanent Sideload Compatibility, Ultra Anti-Ban Shield & BundleID Spoof (31 verified ARM64 sites):
@@ -80,6 +80,16 @@ ORIG_INSNS = {
     0x341E5B0: [0x1B1AFF69],
     0x341E5DC: [0x1B0AFD29],
     0x3420C54: [0x4B1403F7],
+    # v6.0 Black-Tech Perks, SeasonPass, Ship Speed, Skins & Profile Unlocks
+    0x2881308: [0xA9BC5FF8],
+    0x2881654: [0xD101C3FF],
+    0x2881850: [0x6DBC23E9],
+    0x1EAA4E8: [0xF9402C08],
+    0x20BA388: [0xD10103FF],
+    0x1A991E0: [0xD10183FF],
+    0x1A993C0: [0xD10183FF],
+    0x1A994B0: [0xD10183FF],
+    0x209EB98: [0xBD002000],
     # Resign compat sites
     0x34D4D1C: [0xD10203FF, 0x6D0223E9],
     0x34D4CF0: [0xA9BE4FF4, 0xA9017BFD],
@@ -723,6 +733,103 @@ def apply_toggleable_trampolines(macho: bytearray) -> None:
         struct.pack_into("<I", macho, hook_foff, enc_b(hook_va, tramp_va))
         print(f"[ENGINE]    {name:28s} @ {hex(hook_va)} -> cave {hex(tramp_va)} (cb @ +0x10, flag @ +0x18)")
 
+    def hook_c_int_override(name: str, hook_foff: int, cb_slot_off: int, orig_u32: int) -> None:
+        """
+        Prologue bridge calling int32_t (*cb)(const void *x0) stored at [FLAG_TABLE_VA + cb_slot_off].
+        If cb == NULL or returns < 0: restore x0/x30, execute orig_u32, resume at hook_va+4.
+        If cb returns >= 0: return w0 directly to caller!
+        """
+        hook_va = BASE_VA + hook_foff
+        cur = struct.unpack_from("<I", macho, hook_foff)[0]
+        if cur != orig_u32:
+            raise RuntimeError(f"Mismatch @ {hex(hook_va)} ({name}): expected {hex(orig_u32)}, got {hex(cur)}")
+        pc = cursor_va
+        ret_va = hook_va + 4
+        ldr_cb = 0xF9400210 | (((cb_slot_off >> 3) & 0xFFF) << 10)  # ldr x16, [x16, #cb_slot_off]
+        tramp = [
+            enc_adrp(pc, FLAG_TABLE_VA, 16),        # +0  adrp x16, FLAG_TABLE_VA
+            ldr_cb,                                 # +4  ldr  x16, [x16, #cb_slot_off]
+            enc_cbz(16, 7, nz=False, is64=True),    # +8  cbz  x16, +36 (orig_path)
+            0xA9BF7BE0,                             # +12 stp  x0, x30, [sp, #-0x10]!
+            0xD63F0200,                             # +16 blr  x16
+            0xA8C17BF0,                             # +20 ldp  x16, x30, [sp], #0x10
+            enc_tbz(0, 31, 2, nz=True),             # +24 tbnz w0, #31, +32 (restore_orig)
+            0xD65F03C0,                             # +28 ret  (return w0!)
+            0xAA1003E0,                             # +32 mov  x0, x16
+            orig_u32,                               # +36 orig_u32
+            enc_b(pc + 40, ret_va),                 # +40 b    hook_va + 4
+        ]
+        tramp_va = emit(tramp)
+        struct.pack_into("<I", macho, hook_foff, enc_b(hook_va, tramp_va))
+        print(f"[BRIDGE]    {name:28s} @ {hex(hook_va)} -> cave {hex(tramp_va)} (cb @ +{hex(cb_slot_off)})")
+
+    def hook_c_double_override(name: str, hook_foff: int, cb_slot_off: int, orig_u32: int) -> None:
+        """
+        Prologue bridge calling double (*cb)(const void *x0, int32_t x1) stored at [FLAG_TABLE_VA + cb_slot_off].
+        If cb == NULL or returns d0 < 0.0: restore x0/x1/x30, execute orig_u32, resume at hook_va+4.
+        If cb returns d0 >= 0.0: return d0 directly to caller!
+        """
+        hook_va = BASE_VA + hook_foff
+        cur = struct.unpack_from("<I", macho, hook_foff)[0]
+        if cur != orig_u32:
+            raise RuntimeError(f"Mismatch @ {hex(hook_va)} ({name}): expected {hex(orig_u32)}, got {hex(cur)}")
+        pc = cursor_va
+        ret_va = hook_va + 4
+        ldr_cb = 0xF9400210 | (((cb_slot_off >> 3) & 0xFFF) << 10)  # ldr x16, [x16, #cb_slot_off]
+        tramp = [
+            enc_adrp(pc, FLAG_TABLE_VA, 16),        # +0  adrp x16, FLAG_TABLE_VA
+            ldr_cb,                                 # +4  ldr  x16, [x16, #cb_slot_off]
+            enc_cbz(16, 9, nz=False, is64=True),    # +8  cbz  x16, +44 (orig_path)
+            0xA9BE07E0,                             # +12 stp  x0, x1, [sp, #-0x20]!
+            0xF9000BFE,                             # +16 str  x30, [sp, #0x10]
+            0xD63F0200,                             # +20 blr  x16
+            0xF9400BFE,                             # +24 ldr  x30, [sp, #0x10]
+            0xA8C207E0,                             # +28 ldp  x0, x1, [sp], #0x20
+            0x1E602008,                             # +32 fcmp d0, #0.0
+            enc_bcond(COND_LT, 2),                  # +36 b.lt +44 (orig_path)
+            0xD65F03C0,                             # +40 ret  (return d0!)
+            orig_u32,                               # +44 orig_u32
+            enc_b(pc + 48, ret_va),                 # +48 b    hook_va + 4
+        ]
+        tramp_va = emit(tramp)
+        struct.pack_into("<I", macho, hook_foff, enc_b(hook_va, tramp_va))
+        print(f"[BRIDGE]    {name:28s} @ {hex(hook_va)} -> cave {hex(tramp_va)} (cb @ +{hex(cb_slot_off)})")
+
+    def hook_ship_speed99(name: str, hook_foff: int, flag_off: int, orig_u32: int) -> None:
+        """
+        At Ship::SetTimer (0x10209EB98: str s0, [x0, #0x20]; ret):
+        When flag[flag_off] != 0 and s0 > 2.0f:
+          s0 = max(1.0f, s0 * 0.01f)  -> 99% island ship travel speedup!
+        """
+        hook_va = BASE_VA + hook_foff
+        cur = struct.unpack_from("<I", macho, hook_foff)[0]
+        if cur != orig_u32:
+            raise RuntimeError(f"Mismatch @ {hex(hook_va)} ({name}): expected {hex(orig_u32)}, got {hex(cur)}")
+        pc = cursor_va
+        ret_va = hook_va + 4
+        tramp = [
+            enc_adrp(pc, FLAG_TABLE_VA, 16),        # +0  adrp x16, FLAG_TABLE_VA
+            enc_ldrb_uimm(16, 16, flag_off),        # +4  ldrb w16, [x16, #flag_off]
+            enc_cbz(16, 9, nz=False),               # +8  cbz  w16, +44 (store)
+            0x1E201010,                             # +12 fmov s16, #2.0
+            0x1E302000,                             # +16 fcmp s0, s16
+            enc_bcond(0xD, 6),                      # +20 b.le +44 (COND_LE=0xD)
+            0x529AE151,                             # +24 movz w17, #0xd70a
+            0x72A78471,                             # +28 movk w17, #0x3c23, lsl #16 (0.01f)
+            0x1E270230,                             # +32 fmov s16, w17
+            0x1E300800,                             # +36 fmul s0, s0, s16
+            0x1E2E1010,                             # +40 fmov s16, #1.0
+            0x1E306800,                             # +44 fmaxnm s0, s0, s16
+            orig_u32,                               # +48 str  s0, [x0, #0x20]
+            enc_b(pc + 52, ret_va),                 # +52 b    ret_va
+        ]
+        # Fix cbz/b.le target to +48 (index 12):
+        tramp[2] = enc_cbz(16, 10, nz=False)        # +8  -> +48 (10 insns)
+        tramp[5] = enc_bcond(0xD, 7)                # +20 -> +48 (7 insns)
+        tramp_va = emit(tramp)
+        struct.pack_into("<I", macho, hook_foff, enc_b(hook_va, tramp_va))
+        print(f"[TOGGLE +{hex(flag_off)}] {name:28s} @ {hex(hook_va)} -> cave {hex(tramp_va)}")
+
     # ===== Permanent #31: Backend Package BundleID Spoof =====
     install_backend_bundleid_spoof(0x1D9D784, 0x945CFECE)
 
@@ -774,8 +881,24 @@ def apply_toggleable_trampolines(macho: bytearray) -> None:
     hook_dual_mode_spend("SpendCoins HUD delta #2",    0x341E5DC, 1,  0x1B0AFD29, 0x2A1F03E9, 0x1B0A7D29)
     hook_dual_mode_spend("SpendCash  HUD delta",       0x3420C54, 0,  0x4B1403F7, 0x2A1F03F7, 0x2A1403F7)
 
+    # ===== v6.0: Black-Tech 99% Speedups, 1000% Heli Coins, SeasonPass, Skins & Profile Unlocks =====
+    # C++ dynamic dispatch bridges for all SP_Boost* perks (harvest/farms/build/factory/train/air/heli/market)
+    hook_c_int_override("SP::IsBoostActive",           0x2881308, 0x40, 0xA9BC5FF8)
+    hook_c_int_override("SP::GetBoostLevel",           0x2881654, 0x48, 0xD101C3FF)
+    hook_c_double_override("SP::GetBoostValue",        0x2881850, 0x50, 0x6DBC23E9)
+    # Island ship 99% travel speedup (Flag #20 @ +0x24)
+    hook_ship_speed99("IslandShip99Speedup",           0x209EB98, 0x24, 0xBD002000)
+    # Golden Pass live unlock (Flag #22 @ +0x26)
+    hook_ret_const32("SeasonPassGoldenTicket",         0x1EAA4E8, 0x26, 0xF9402C08, 1)
+    # All Skins live unlock (Flag #23 @ +0x27)
+    hook_ret_const32("SkinManager::IsSkinOwned",       0x20BA388, 0x27, 0xD10103FF, 1)
+    # All Profile Frames / Colored Styles / Badges live unlock (Flag #24 @ +0x28)
+    hook_ret_const32("Profile::IsFrameUnlocked",       0x1A991E0, 0x28, 0xD10183FF, 1)
+    hook_ret_const32("Profile::IsStyleUnlocked",       0x1A993C0, 0x28, 0xD10183FF, 1)
+    hook_ret_const32("Profile::IsBadgeUnlocked",       0x1A994B0, 0x28, 0xD10183FF, 1)
+
     print(f"[CAVE]  Total trampoline code: {cursor_va - CODE_CAVE_VA} bytes @ {hex(CODE_CAVE_VA)}")
-    print(f"[FLAGS] Shared 16-byte toggle table @ {hex(FLAG_TABLE_VA)}")
+    print(f"[FLAGS] Shared toggle table @ {hex(FLAG_TABLE_VA)} (v5: +0x00..0x0F, v6: +0x20..0x2F)")
 
 
 def inject_lc_load_dylib(macho: bytearray, install_name: str) -> None:
