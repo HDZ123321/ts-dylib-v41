@@ -11,28 +11,24 @@
 
 // ============================================================================
 // Township (梦想城镇) v41.0.0 (com.playrix.township-ios)
-// All-in-One Ultra Anti-Ban & Multi-Slot Save Manager Floating Menu (v5.1)
+// All-in-One Ultra Anti-Ban & Multi-Slot Save Manager Floating Menu (v5.2)
 // Stealth Dylib Name: libCoreMetrics.dylib
 //
-// Target Mach-O: Payload/t.app/t (arm64, base 0x100000000)
-//   GameInfo::Instance()                  : 0x107CE5958
-//   GameInfo::Instance() + 0x40 (DataMap) : 0x107CE5998
-//   GameInfo::isLoaded offset             : +0x98D (uint8_t)
-//   GameInfo::disallowSave offset         : +0x6D5 (uint8_t)
-//   GameInfo::SaveGame(gameInfo, params)  : 0x1033E48F4
-//   DataMap::GetInt(map, key, defaultVal) : 0x1020B225C
-//   DataMap::SetInt(map, key, value)      : 0x1020B2ECC
-//   DataMap::SetBool(map, key, value)     : 0x1020B3014
-//   DataMap::RemoveKey(map, key)          : 0x1020B3430
-//   GameInfo::GetLevel(gameInfo)          : 0x1033D1D34
-//   UpdateCashGHash(int32_t cash)         : 0x10326C29C
-//   LocalCheaterFlags (__DATA)            : 0x107C6B548..0x107C6B54A
-//   Shared Toggle Flag Table (__DATA BSS) : 0x107D36000 (16 bytes)
+// v5.2 Critical Multi-Slot Fixes (Reverse-Engineered & Verified):
+//   1. Removed unsafe UIKit-thread direct C++ GameInfo::SaveGame call that could
+//      crash before writing pending.plist; now writes & verifies pending.plist FIRST.
+//   2. Full Library root sweep: backs up, wipes & restores Library/Saves (M3GameInfo.db),
+//      Library/Write (DeviceID 4th store / engine write dir), Library/Caches/Saves,
+//      Library/Cookies, Library/HTTPStorages, Library/WebKit, plus Documents/,
+//      Library/Application Support/ (preserving Updates/Assets!), and ALL NSUserDefaults
+//      suite domains in cfprefsd.
+//   3. Exact Keychain persistent-ref deletion + class-wide fallback (wipes DeviceID &
+//      UniqueDeviceIdentifier cleanly) + per-slot IDFV & IDFA & GameCenter isolation.
+//   4. Displays live last-commit diagnostic receipt directly in the Saves tab.
 // ============================================================================
 
 static constexpr uintptr_t kVA_GameInfo        = 0x107CE5958ULL;
 static constexpr uintptr_t kVA_GameInfoMap     = 0x107CE5998ULL;
-static constexpr uintptr_t kVA_SaveGame        = 0x1033E48F4ULL;
 static constexpr uintptr_t kVA_GetInt          = 0x1020B225CULL;
 static constexpr uintptr_t kVA_SetInt          = 0x1020B2ECCULL;
 static constexpr uintptr_t kVA_SetBool         = 0x1020B3014ULL;
@@ -69,7 +65,6 @@ using FnSetBool         = void (*)(void *map, const char *key, bool value);
 using FnRemoveKey       = void (*)(void *map, const char *key);
 using FnGetLevel        = int32_t (*)(void *gameInfo);
 using FnUpdateCashGHash = void (*)(int32_t cash);
-using FnSaveGame        = void (*)(void *gameInfo, uint64_t params);
 
 static inline uintptr_t MainImageSlide(void) {
     static uintptr_t slide = 0;
@@ -103,19 +98,6 @@ static inline void *GameInfoMapPtr(void) {
 static inline BOOL CMIsGameLoaded(void) {
     uint8_t *gi = (uint8_t *)GameInfoPtr();
     return gi && gi[0x98D] != 0;
-}
-
-static inline void CMForceNativeSave(void) {
-    uint8_t *gi = (uint8_t *)GameInfoPtr();
-    if (!gi) return;
-    uint8_t isLoaded = gi[0x98D];
-    uint8_t disallow = gi[0x6D5];
-    if (isLoaded != 0 && disallow == 0) {
-        FnSaveGame fn = (FnSaveGame)(MainImageSlide() + kVA_SaveGame);
-        fn(gi, 1ULL);
-    }
-    [[NSUserDefaults standardUserDefaults] synchronize];
-    CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication);
 }
 
 static inline int64_t CMGetInt(const char *key) {
@@ -236,23 +218,25 @@ static inline int64_t CMApplyValue(const char *key, int64_t amount, BOOL setMode
 }
 
 // ============================================================================
-// Multi-Slot Save Manager & Per-Slot Identity Isolation (v5.1)
+// Multi-Slot Save Manager & Per-Slot Identity Isolation (v5.2)
 //
-// Storage root (completely isolated from game Documents/AppSupport/Prefs/Caches):
+// Isolated storage root (never wiped):
 //   <AppContainer>/Library/CMProfiles/
-//     ├── manifest.plist          (activeSlotId, slots metadata, settings)
+//     ├── manifest.plist          (activeSlotId, slots metadata, lastCommitLog)
 //     ├── mod_prefs.plist         (16 mod toggle bytes, persists across slot switch)
 //     ├── pending.plist           (two-phase next-launch atomic transaction)
 //     └── slots/<slotId>/
-//           ├── Documents/        (full mirror: GameInfo.xml, .bak, M3GameInfo.db, ...)
-//           ├── AppSupport/       (mirror excluding large read-only Updates/Assets)
-//           ├── Preferences/      (full mirror of Library/Preferences/*.plist)
-//           ├── userdefaults.plist(cfprefsd persistent domain backup)
-//           ├── Caches/           (account/db/small caches; skips >25MB CDN packs)
+//           ├── Documents/        (GameInfo.xml, .bak, .sync.tmp, obfuscated saves)
+//           ├── LibraryExtra/     (Library/Saves [M3GameInfo.db], Library/Write, Cookies, HTTPStorages, ...)
+//           ├── AppSupport/       (Application Support excluding Updates/Assets)
+//           ├── Preferences/      (all *.plist + cfprefsd domain snapshots)
+//           ├── domains.plist     (all cfprefsd persistent domains)
+//           ├── Caches/           (Caches/Saves unconditionally + <=25MB caches)
 //           └── keychain.plist    (sanitized private Keychain items)
 // ============================================================================
 
 static NSString *gActiveVirtualIDFV = nil;
+static NSString *gActiveVirtualIDFA = nil;
 static BOOL      gActiveIsolateGC   = NO;
 
 static IMP gOrigIDFVIMP = NULL;
@@ -263,6 +247,18 @@ static NSUUID *CM_Swizzled_identifierForVendor(id self, SEL _cmd) {
     }
     if (gOrigIDFVIMP) {
         return ((NSUUID *(*)(id, SEL))gOrigIDFVIMP)(self, _cmd);
+    }
+    return nil;
+}
+
+static IMP gOrigIDFAIMP = NULL;
+static NSUUID *CM_Swizzled_advertisingIdentifier(id self, SEL _cmd) {
+    if (gActiveVirtualIDFA.length > 0) {
+        NSUUID *u = [[NSUUID alloc] initWithUUIDString:gActiveVirtualIDFA];
+        if (u) return u;
+    }
+    if (gOrigIDFAIMP) {
+        return ((NSUUID *(*)(id, SEL))gOrigIDFAIMP)(self, _cmd);
     }
     return nil;
 }
@@ -293,8 +289,9 @@ static void CM_Swizzled_GC_setAuthenticateHandler(id self, SEL _cmd, id handler)
     }
 }
 
-static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
+static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA, BOOL isolateGC) {
     gActiveVirtualIDFV = (virtualIDFV.length > 0) ? [virtualIDFV copy] : nil;
+    gActiveVirtualIDFA = (virtualIDFA.length > 0) ? [virtualIDFA copy] : nil;
     gActiveIsolateGC   = isolateGC;
 
     static dispatch_once_t idfvOnce;
@@ -304,6 +301,23 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
             gOrigIDFVIMP = method_setImplementation(m, (IMP)CM_Swizzled_identifierForVendor);
         }
     });
+
+    if (gActiveVirtualIDFA.length > 0) {
+        static dispatch_once_t idfaOnce;
+        dispatch_once(&idfaOnce, ^{
+            Class asCls = NSClassFromString(@"ASIdentifierManager");
+            if (!asCls) {
+                dlopen("/System/Library/Frameworks/AdSupport.framework/AdSupport", RTLD_LAZY);
+                asCls = NSClassFromString(@"ASIdentifierManager");
+            }
+            if (asCls) {
+                Method mIdfa = class_getInstanceMethod(asCls, NSSelectorFromString(@"advertisingIdentifier"));
+                if (mIdfa) {
+                    gOrigIDFAIMP = method_setImplementation(mIdfa, (IMP)CM_Swizzled_advertisingIdentifier);
+                }
+            }
+        });
+    }
 
     if (isolateGC) {
         static dispatch_once_t gcOnce;
@@ -337,6 +351,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
 - (NSString *)activeSlotId;
 - (NSDictionary *)activeSlotDict;
 - (NSArray<NSDictionary *> *)allSlots;
+- (NSString *)lastCommitLog;
 - (BOOL)defaultIsolateGC;
 - (void)setDefaultIsolateGC:(BOOL)val;
 - (void)updateActiveSlotStatsWithLevel:(int32_t)lvl coins:(int64_t)coins cash:(int64_t)cash;
@@ -360,33 +375,13 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
     return inst;
 }
 
-- (NSString *)homeDir {
-    return NSHomeDirectory();
-}
-
-- (NSString *)documentsDir {
-    return [[self homeDir] stringByAppendingPathComponent:@"Documents"];
-}
-
-- (NSString *)libraryDir {
-    return [[self homeDir] stringByAppendingPathComponent:@"Library"];
-}
-
-- (NSString *)appSupportDir {
-    return [[self libraryDir] stringByAppendingPathComponent:@"Application Support"];
-}
-
-- (NSString *)preferencesDir {
-    return [[self libraryDir] stringByAppendingPathComponent:@"Preferences"];
-}
-
-- (NSString *)cachesDir {
-    return [[self libraryDir] stringByAppendingPathComponent:@"Caches"];
-}
-
-- (NSString *)tmpDir {
-    return [[self homeDir] stringByAppendingPathComponent:@"tmp"];
-}
+- (NSString *)homeDir        { return NSHomeDirectory(); }
+- (NSString *)documentsDir   { return [[self homeDir] stringByAppendingPathComponent:@"Documents"]; }
+- (NSString *)libraryDir     { return [[self homeDir] stringByAppendingPathComponent:@"Library"]; }
+- (NSString *)appSupportDir  { return [[self libraryDir] stringByAppendingPathComponent:@"Application Support"]; }
+- (NSString *)preferencesDir { return [[self libraryDir] stringByAppendingPathComponent:@"Preferences"]; }
+- (NSString *)cachesDir      { return [[self libraryDir] stringByAppendingPathComponent:@"Caches"]; }
+- (NSString *)tmpDir         { return [[self homeDir] stringByAppendingPathComponent:@"tmp"]; }
 
 - (NSString *)profilesRootDir {
     NSString *dir = [[self libraryDir] stringByAppendingPathComponent:@"CMProfiles"];
@@ -410,17 +405,9 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
     return [[self slotsRootDir] stringByAppendingPathComponent:slotId];
 }
 
-- (NSString *)manifestPath {
-    return [[self profilesRootDir] stringByAppendingPathComponent:@"manifest.plist"];
-}
-
-- (NSString *)pendingPath {
-    return [[self profilesRootDir] stringByAppendingPathComponent:@"pending.plist"];
-}
-
-- (NSString *)modPrefsPath {
-    return [[self profilesRootDir] stringByAppendingPathComponent:@"mod_prefs.plist"];
-}
+- (NSString *)manifestPath { return [[self profilesRootDir] stringByAppendingPathComponent:@"manifest.plist"]; }
+- (NSString *)pendingPath  { return [[self profilesRootDir] stringByAppendingPathComponent:@"pending.plist"]; }
+- (NSString *)modPrefsPath { return [[self profilesRootDir] stringByAppendingPathComponent:@"mod_prefs.plist"]; }
 
 - (BOOL)writePlist:(id)obj toPath:(NSString *)path {
     NSData *data = [NSPropertyListSerialization dataWithPropertyList:obj
@@ -454,6 +441,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
             @"name": @"原进度 (主存档)",
             @"isMain": @YES,
             @"virtualIDFV": @"",
+            @"virtualIDFA": @"",
             @"isolateGC": @NO,
             @"level": @0,
             @"coins": @0,
@@ -465,6 +453,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
         m[@"activeSlotId"] = @"slot_main";
         m[@"nextSeq"] = @2;
         m[@"defaultIsolateGC"] = @YES;
+        m[@"lastCommitLog"] = @"就绪 (首次启用多档位管理)";
         [self saveManifest:m];
     } else {
         m[@"slots"] = slots;
@@ -473,6 +462,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
         }
         if (!m[@"nextSeq"]) m[@"nextSeq"] = @(slots.count + 1);
         if (!m[@"defaultIsolateGC"]) m[@"defaultIsolateGC"] = @YES;
+        if (!m[@"lastCommitLog"]) m[@"lastCommitLog"] = @"就绪";
     }
     return m;
 }
@@ -496,6 +486,11 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
 
 - (NSArray<NSDictionary *> *)allSlots {
     return [self loadManifest][@"slots"] ?: @[];
+}
+
+- (NSString *)lastCommitLog {
+    NSString *s = [self loadManifest][@"lastCommitLog"];
+    return [s isKindOfClass:[NSString class]] ? s : @"就绪";
 }
 
 - (BOOL)defaultIsolateGC {
@@ -524,7 +519,18 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
     [self saveManifest:m];
 }
 
-// ================= Directory & Size Helpers =================
+// ================= Directory Preservation & Size Helpers =================
+
+- (NSSet<NSString *> *)handledOrSystemLibraryNames {
+    // Handled explicitly or must never be touched
+    return [NSSet setWithArray:@[
+        @"CMProfiles",
+        @"Application Support",
+        @"Preferences",
+        @"Caches",
+        @"SplashBoard",
+    ]];
+}
 
 - (NSSet<NSString *> *)preservedAppSupportNames {
     return [NSSet setWithArray:@[
@@ -569,44 +575,56 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
     return total;
 }
 
-- (void)copyContentsOfDir:(NSString *)srcDir
-                    toDir:(NSString *)dstDir
-                 skipNames:(NSSet<NSString *> *)skipNames
-           maxItemBytes:(uint64_t)maxItemBytes {
+- (NSInteger)copyContentsOfDir:(NSString *)srcDir
+                         toDir:(NSString *)dstDir
+                     skipNames:(NSSet<NSString *> *)skipNames
+                forceNames:(NSSet<NSString *> *)forceNames
+                  maxItemBytes:(uint64_t)maxItemBytes {
     NSFileManager *fm = [NSFileManager defaultManager];
-    if (![fm fileExistsAtPath:srcDir]) return;
+    if (![fm fileExistsAtPath:srcDir]) return 0;
     [fm createDirectoryAtPath:dstDir withIntermediateDirectories:YES attributes:nil error:nil];
     NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:srcDir error:nil];
+    NSInteger copied = 0;
     for (NSString *name in items) {
         if ([name isEqualToString:@".DS_Store"]) continue;
         if (skipNames && [skipNames containsObject:name]) continue;
+        BOOL forced = (forceNames && [forceNames containsObject:name]);
         NSString *src = [srcDir stringByAppendingPathComponent:name];
-        if (maxItemBytes > 0 && [self sizeOfPath:src limit:maxItemBytes] > maxItemBytes) {
+        if (!forced && maxItemBytes > 0 && [self sizeOfPath:src limit:maxItemBytes] > maxItemBytes) {
             continue;
         }
         NSString *dst = [dstDir stringByAppendingPathComponent:name];
         [fm removeItemAtPath:dst error:nil];
-        [fm copyItemAtPath:src toPath:dst error:nil];
+        if ([fm copyItemAtPath:src toPath:dst error:nil]) {
+            copied++;
+        }
     }
+    return copied;
 }
 
-- (void)clearContentsOfDir:(NSString *)dir
-                 skipNames:(NSSet<NSString *> *)skipNames
-              maxItemBytes:(uint64_t)maxItemBytes {
+- (NSInteger)clearContentsOfDir:(NSString *)dir
+                      skipNames:(NSSet<NSString *> *)skipNames
+                     forceNames:(NSSet<NSString *> *)forceNames
+                   maxItemBytes:(uint64_t)maxItemBytes {
     NSFileManager *fm = [NSFileManager defaultManager];
-    if (![fm fileExistsAtPath:dir]) return;
+    if (![fm fileExistsAtPath:dir]) return 0;
     NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:dir error:nil];
+    NSInteger removed = 0;
     for (NSString *name in items) {
         if (skipNames && [skipNames containsObject:name]) continue;
+        BOOL forced = (forceNames && [forceNames containsObject:name]);
         NSString *full = [dir stringByAppendingPathComponent:name];
-        if (maxItemBytes > 0 && [self sizeOfPath:full limit:maxItemBytes] > maxItemBytes) {
+        if (!forced && maxItemBytes > 0 && [self sizeOfPath:full limit:maxItemBytes] > maxItemBytes) {
             continue;
         }
-        [fm removeItemAtPath:full error:nil];
+        if ([fm removeItemAtPath:full error:nil]) {
+            removed++;
+        }
     }
+    return removed;
 }
 
-// ================= Keychain Snapshot / Clear / Restore =================
+// ================= Keychain Snapshot / Exact Persistent-Ref Wipe / Restore =================
 
 - (NSArray *)allSecClasses {
     return @[
@@ -699,16 +717,71 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
     return exported;
 }
 
-- (void)clearKeychain {
+- (NSInteger)countKeychainItems {
+    NSInteger total = 0;
     for (id secClass in [self allSecClasses]) {
-        NSDictionary *qLocal = @{ (__bridge id)kSecClass: secClass };
-        SecItemDelete((__bridge CFDictionaryRef)qLocal);
-        NSDictionary *qAny = @{
+        NSDictionary *q = @{
             (__bridge id)kSecClass: secClass,
+            (__bridge id)kSecReturnPersistentRef: @YES,
+            (__bridge id)kSecMatchLimit: (__bridge id)kSecMatchLimitAll,
             (__bridge id)kSecAttrSynchronizable: (__bridge id)kSecAttrSynchronizableAny,
         };
-        SecItemDelete((__bridge CFDictionaryRef)qAny);
+        CFTypeRef res = NULL;
+        if (SecItemCopyMatching((__bridge CFDictionaryRef)q, &res) == errSecSuccess && res) {
+            NSArray *arr = CFBridgingRelease(res);
+            if ([arr isKindOfClass:[NSArray class]]) total += arr.count;
+        } else if (res) {
+            CFRelease(res);
+        }
     }
+    return total;
+}
+
+- (NSInteger)clearKeychainWithCount {
+    NSInteger deleted = 0;
+    // Pass 1: Exact persistent-ref deletion (works across all access groups & sync modes)
+    for (id secClass in [self allSecClasses]) {
+        NSDictionary *q = @{
+            (__bridge id)kSecClass: secClass,
+            (__bridge id)kSecReturnPersistentRef: @YES,
+            (__bridge id)kSecMatchLimit: (__bridge id)kSecMatchLimitAll,
+            (__bridge id)kSecAttrSynchronizable: (__bridge id)kSecAttrSynchronizableAny,
+        };
+        CFTypeRef res = NULL;
+        if (SecItemCopyMatching((__bridge CFDictionaryRef)q, &res) == errSecSuccess && res) {
+            NSArray *refs = CFBridgingRelease(res);
+            if ([refs isKindOfClass:[NSArray class]]) {
+                for (id ref in refs) {
+                    NSDictionary *dq = @{ (__bridge id)kSecValuePersistentRef: ref };
+                    if (SecItemDelete((__bridge CFDictionaryRef)dq) == errSecSuccess) {
+                        deleted++;
+                    }
+                }
+            }
+        } else if (res) {
+            CFRelease(res);
+        }
+    }
+    // Pass 2: Class-wide sweep (both local & synchronizable)
+    for (id secClass in [self allSecClasses]) {
+        SecItemDelete((__bridge CFDictionaryRef)@{ (__bridge id)kSecClass: secClass });
+        SecItemDelete((__bridge CFDictionaryRef)@{
+            (__bridge id)kSecClass: secClass,
+            (__bridge id)kSecAttrSynchronizable: (__bridge id)kSecAttrSynchronizableAny,
+        });
+    }
+    // Pass 3: Explicit Playrix DeviceID keys
+    for (NSString *acct in @[@"DeviceID", @"UniqueDeviceIdentifier"]) {
+        SecItemDelete((__bridge CFDictionaryRef)@{
+            (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+            (__bridge id)kSecAttrAccount: acct,
+        });
+        SecItemDelete((__bridge CFDictionaryRef)@{
+            (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+            (__bridge id)kSecAttrService: acct,
+        });
+    }
+    return deleted;
 }
 
 - (void)restoreKeychainItems:(NSArray<NSDictionary *> *)items {
@@ -732,7 +805,20 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
     }
 }
 
-// ================= Full Sandbox Snapshot / Clear / Restore =================
+// ================= Full Sandbox Snapshot / Wipe / Restore =================
+
+- (NSArray<NSString *> *)allPreferenceDomainNames {
+    NSMutableSet<NSString *> *domains = [NSMutableSet set];
+    NSString *bundleId = [[NSBundle mainBundle] bundleIdentifier];
+    if (bundleId.length > 0) [domains addObject:bundleId];
+    NSArray<NSString *> *files = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:[self preferencesDir] error:nil];
+    for (NSString *fn in files) {
+        if ([fn hasSuffix:@".plist"] && fn.length > 6) {
+            [domains addObject:[fn substringToIndex:fn.length - 6]];
+        }
+    }
+    return [domains allObjects];
+}
 
 - (BOOL)backupLiveSandboxToSlot:(NSString *)slotId {
     if (slotId.length == 0) return NO;
@@ -744,42 +830,56 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
         return NO;
     }
 
-    // Flush cfprefsd before copying Preferences
     [[NSUserDefaults standardUserDefaults] synchronize];
     CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication);
 
-    // 1. Documents (full mirror: GameInfo.xml, GameInfo.bak, M3GameInfo.db, ...)
+    // 1. Documents (skip >50MB static downloads folder if any; always backup GameInfo.xml/.bak/obfuscated saves)
+    NSSet *forceDocs = [NSSet setWithArray:@[@"GameInfo.xml", @"GameInfo.bak", @"GameInfo.sync.tmp"]];
     [self copyContentsOfDir:[self documentsDir]
                       toDir:[stagingDir stringByAppendingPathComponent:@"Documents"]
                   skipNames:nil
-               maxItemBytes:0];
+                 forceNames:forceDocs
+               maxItemBytes:(50ULL * 1024ULL * 1024ULL)];
 
-    // 2. Application Support (preserve read-only Updates / Assets so zero re-download)
+    // 2. Library root extras: Saves (M3GameInfo.db!), Write (DeviceID/settings!), Cookies, HTTPStorages, WebKit, etc.
+    NSSet *forceLib = [NSSet setWithArray:@[@"Saves", @"Write"]];
+    [self copyContentsOfDir:[self libraryDir]
+                      toDir:[stagingDir stringByAppendingPathComponent:@"LibraryExtra"]
+                  skipNames:[self handledOrSystemLibraryNames]
+                 forceNames:forceLib
+               maxItemBytes:(50ULL * 1024ULL * 1024ULL)];
+
+    // 3. Application Support (preserve Updates / Assets so zero re-download)
     [self copyContentsOfDir:[self appSupportDir]
                       toDir:[stagingDir stringByAppendingPathComponent:@"AppSupport"]
                   skipNames:[self preservedAppSupportNames]
-               maxItemBytes:0];
+                 forceNames:nil
+               maxItemBytes:(50ULL * 1024ULL * 1024ULL)];
 
-    // 3. Preferences (.plist files + live cfprefsd persistent domain)
+    // 4. Preferences (.plist files + ALL cfprefsd domains)
     [self copyContentsOfDir:[self preferencesDir]
                       toDir:[stagingDir stringByAppendingPathComponent:@"Preferences"]
                   skipNames:nil
+                 forceNames:nil
                maxItemBytes:0];
-    NSString *bundleId = [[NSBundle mainBundle] bundleIdentifier];
-    if (bundleId.length > 0) {
-        NSDictionary *dom = [[NSUserDefaults standardUserDefaults] persistentDomainForName:bundleId];
-        if (dom) {
-            [self writePlist:dom toPath:[stagingDir stringByAppendingPathComponent:@"userdefaults.plist"]];
+    NSMutableDictionary *allDomains = [NSMutableDictionary dictionary];
+    for (NSString *domName in [self allPreferenceDomainNames]) {
+        NSDictionary *dom = [[NSUserDefaults standardUserDefaults] persistentDomainForName:domName];
+        if ([dom isKindOfClass:[NSDictionary class]] && dom.count > 0) {
+            allDomains[domName] = dom;
         }
     }
+    [self writePlist:allDomains toPath:[stagingDir stringByAppendingPathComponent:@"domains.plist"]];
 
-    // 4. Caches (account/session/db files; skip huge >25MB CDN packs & system dirs)
+    // 5. Caches (always mirror Caches/Saves unconditionally + small <=25MB caches)
+    NSSet *forceCache = [NSSet setWithArray:@[@"Saves"]];
     [self copyContentsOfDir:[self cachesDir]
                       toDir:[stagingDir stringByAppendingPathComponent:@"Caches"]
                   skipNames:[self preservedCacheNames]
+                 forceNames:forceCache
                maxItemBytes:(25ULL * 1024ULL * 1024ULL)];
 
-    // 5. Keychain
+    // 6. Keychain
     NSArray<NSDictionary *> *kc = [self exportKeychainItems];
     [self writePlist:kc toPath:[stagingDir stringByAppendingPathComponent:@"keychain.plist"]];
 
@@ -800,26 +900,62 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
     return ok;
 }
 
-- (void)wipeLiveSandboxForFreshState {
-    NSString *bundleId = [[NSBundle mainBundle] bundleIdentifier];
-    if (bundleId.length > 0) {
-        [[NSUserDefaults standardUserDefaults] removePersistentDomainForName:bundleId];
-        [[NSUserDefaults standardUserDefaults] synchronize];
+- (NSString *)wipeLiveSandboxForFreshState {
+    // 1. Wipe ALL cfprefsd domains BEFORE removing files
+    NSArray<NSString *> *domains = [self allPreferenceDomainNames];
+    for (NSString *domName in domains) {
+        [[NSUserDefaults standardUserDefaults] removePersistentDomainForName:domName];
     }
+    [[NSUserDefaults standardUserDefaults] synchronize];
     CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication);
 
-    [self clearContentsOfDir:[self documentsDir] skipNames:nil maxItemBytes:0];
-    [self clearContentsOfDir:[self appSupportDir] skipNames:[self preservedAppSupportNames] maxItemBytes:0];
-    [self clearContentsOfDir:[self preferencesDir] skipNames:nil maxItemBytes:0];
-    [self clearContentsOfDir:[self cachesDir] skipNames:[self preservedCacheNames] maxItemBytes:(25ULL * 1024ULL * 1024ULL)];
-    [self clearContentsOfDir:[self tmpDir] skipNames:nil maxItemBytes:0];
-    [self clearKeychain];
+    // 2. Wipe Documents (force delete GameInfo files; skip >50MB static downloads folder if any)
+    NSSet *forceDocs = [NSSet setWithArray:@[@"GameInfo.xml", @"GameInfo.bak", @"GameInfo.sync.tmp"]];
+    NSInteger cDocs = [self clearContentsOfDir:[self documentsDir]
+                                     skipNames:nil
+                                    forceNames:forceDocs
+                                  maxItemBytes:(50ULL * 1024ULL * 1024ULL)];
 
-    if (bundleId.length > 0) {
-        [[NSUserDefaults standardUserDefaults] removePersistentDomainForName:bundleId];
-        [[NSUserDefaults standardUserDefaults] synchronize];
+    // 3. Wipe Library root extras (CRITICAL: Library/Saves, Library/Write, Cookies, HTTPStorages, ...)
+    NSSet *forceLib = [NSSet setWithArray:@[@"Saves", @"Write"]];
+    NSInteger cLib = [self clearContentsOfDir:[self libraryDir]
+                                    skipNames:[self handledOrSystemLibraryNames]
+                                   forceNames:forceLib
+                                 maxItemBytes:(50ULL * 1024ULL * 1024ULL)];
+
+    // 4. Wipe Application Support (preserving Updates / Assets!)
+    NSInteger cAppSup = [self clearContentsOfDir:[self appSupportDir]
+                                       skipNames:[self preservedAppSupportNames]
+                                      forceNames:nil
+                                    maxItemBytes:(50ULL * 1024ULL * 1024ULL)];
+
+    // 5. Wipe Preferences files & flush cfprefsd again
+    NSInteger cPrefs = [self clearContentsOfDir:[self preferencesDir]
+                                      skipNames:nil
+                                     forceNames:nil
+                                   maxItemBytes:0];
+    for (NSString *domName in domains) {
+        [[NSUserDefaults standardUserDefaults] removePersistentDomainForName:domName];
     }
+    [[NSUserDefaults standardUserDefaults] synchronize];
     CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication);
+
+    // 6. Wipe Caches (unconditionally wipe Caches/Saves + <=25MB caches)
+    NSSet *forceCache = [NSSet setWithArray:@[@"Saves"]];
+    NSInteger cCache = [self clearContentsOfDir:[self cachesDir]
+                                      skipNames:[self preservedCacheNames]
+                                     forceNames:forceCache
+                                   maxItemBytes:(25ULL * 1024ULL * 1024ULL)];
+
+    // 7. Wipe tmp
+    [self clearContentsOfDir:[self tmpDir] skipNames:nil forceNames:nil maxItemBytes:0];
+
+    // 8. Wipe Keychain (exact persistent-ref + class sweep + Playrix DeviceID keys)
+    NSInteger cKCDel = [self clearKeychainWithCount];
+    NSInteger cKCRem = [self countKeychainItems];
+
+    return [NSString stringWithFormat:@"清Docs:%ld Lib:%ld AppSup:%ld Pref:%ld Cache:%ld KC:-%ld(余%ld)",
+            (long)cDocs, (long)cLib, (long)cAppSup, (long)cPrefs, (long)cCache, (long)cKCDel, (long)cKCRem];
 }
 
 - (void)restoreSlotToLiveSandbox:(NSString *)slotId {
@@ -830,35 +966,55 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
     [self copyContentsOfDir:[slotDir stringByAppendingPathComponent:@"Documents"]
                       toDir:[self documentsDir]
                   skipNames:nil
+                 forceNames:nil
+               maxItemBytes:0];
+    [self copyContentsOfDir:[slotDir stringByAppendingPathComponent:@"LibraryExtra"]
+                      toDir:[self libraryDir]
+                  skipNames:[self handledOrSystemLibraryNames]
+                 forceNames:nil
                maxItemBytes:0];
     [self copyContentsOfDir:[slotDir stringByAppendingPathComponent:@"AppSupport"]
                       toDir:[self appSupportDir]
                   skipNames:[self preservedAppSupportNames]
+                 forceNames:nil
                maxItemBytes:0];
     [self copyContentsOfDir:[slotDir stringByAppendingPathComponent:@"Preferences"]
                       toDir:[self preferencesDir]
                   skipNames:nil
+                 forceNames:nil
                maxItemBytes:0];
     [self copyContentsOfDir:[slotDir stringByAppendingPathComponent:@"Caches"]
                       toDir:[self cachesDir]
                   skipNames:[self preservedCacheNames]
+                 forceNames:nil
                maxItemBytes:0];
 
-    // Push restored NSUserDefaults domain directly into cfprefsd memory
-    NSString *bundleId = [[NSBundle mainBundle] bundleIdentifier];
-    if (bundleId.length > 0) {
-        NSDictionary *dom = [self readPlistAtPath:[slotDir stringByAppendingPathComponent:@"userdefaults.plist"]];
-        if (![dom isKindOfClass:[NSDictionary class]]) {
-            NSString *plistFile = [[self preferencesDir] stringByAppendingPathComponent:
-                                   [bundleId stringByAppendingString:@".plist"]];
-            dom = [NSDictionary dictionaryWithContentsOfFile:plistFile];
+    // Push all restored domains into cfprefsd memory
+    NSDictionary *allDomains = [self readPlistAtPath:[slotDir stringByAppendingPathComponent:@"domains.plist"]];
+    if ([allDomains isKindOfClass:[NSDictionary class]] && allDomains.count > 0) {
+        for (NSString *domName in allDomains) {
+            NSDictionary *dom = allDomains[domName];
+            if ([dom isKindOfClass:[NSDictionary class]]) {
+                [[NSUserDefaults standardUserDefaults] setPersistentDomain:dom forName:domName];
+            }
         }
-        if ([dom isKindOfClass:[NSDictionary class]]) {
-            [[NSUserDefaults standardUserDefaults] setPersistentDomain:dom forName:bundleId];
-            [[NSUserDefaults standardUserDefaults] synchronize];
-            CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication);
+    } else {
+        // Backward compatibility with v5.1 slot backup
+        NSString *bundleId = [[NSBundle mainBundle] bundleIdentifier];
+        if (bundleId.length > 0) {
+            NSDictionary *dom = [self readPlistAtPath:[slotDir stringByAppendingPathComponent:@"userdefaults.plist"]];
+            if (![dom isKindOfClass:[NSDictionary class]]) {
+                NSString *plistFile = [[self preferencesDir] stringByAppendingPathComponent:
+                                       [bundleId stringByAppendingString:@".plist"]];
+                dom = [NSDictionary dictionaryWithContentsOfFile:plistFile];
+            }
+            if ([dom isKindOfClass:[NSDictionary class]]) {
+                [[NSUserDefaults standardUserDefaults] setPersistentDomain:dom forName:bundleId];
+            }
         }
     }
+    [[NSUserDefaults standardUserDefaults] synchronize];
+    CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication);
 
     NSArray *kc = [self readPlistAtPath:[slotDir stringByAppendingPathComponent:@"keychain.plist"]];
     if ([kc isKindOfClass:[NSArray class]]) {
@@ -880,11 +1036,12 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
         NSString *targetName = pending[@"targetName"];
         BOOL isolateGC       = pending[@"isolateGC"] ? [pending[@"isolateGC"] boolValue] : YES;
 
-        // 1. Always snapshot the quiet, fully flushed previous slot first
+        // 1. Always snapshot the quiet, resting previous slot first
         BOOL backedUp = [self backupLiveSandboxToSlot:fromId];
+        NSString *logMsg = nil;
 
         if (backedUp && [action isEqualToString:@"new"] && targetId.length > 0) {
-            [self wipeLiveSandboxForFreshState];
+            NSString *wipeStat = [self wipeLiveSandboxForFreshState];
             NSMutableArray *slots = manifest[@"slots"];
             BOOL exists = NO;
             for (NSDictionary *s in slots) {
@@ -901,6 +1058,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
                     @"name": finalName,
                     @"isMain": @NO,
                     @"virtualIDFV": [[NSUUID UUID] UUIDString],
+                    @"virtualIDFA": [[NSUUID UUID] UUIDString],
                     @"isolateGC": @(isolateGC),
                     @"level": @1,
                     @"coins": @0,
@@ -911,14 +1069,16 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
                 manifest[@"nextSeq"] = @(seq + 1);
             }
             manifest[@"activeSlotId"] = targetId;
-            [self saveManifest:manifest];
+            logMsg = [NSString stringWithFormat:@"新开局成功 | %@", wipeStat];
         } else if (backedUp && [action isEqualToString:@"switch"] && targetId.length > 0) {
             NSString *targetDir = [self slotDirForId:targetId];
             if ([[NSFileManager defaultManager] fileExistsAtPath:targetDir]) {
-                [self wipeLiveSandboxForFreshState];
+                NSString *wipeStat = [self wipeLiveSandboxForFreshState];
                 [self restoreSlotToLiveSandbox:targetId];
                 manifest[@"activeSlotId"] = targetId;
-                [self saveManifest:manifest];
+                logMsg = [NSString stringWithFormat:@"切档成功 | %@", wipeStat];
+            } else {
+                logMsg = @"切档失败: 目标槽位备份目录不存在";
             }
         } else if (backedUp && [action isEqualToString:@"clone"] && targetId.length > 0) {
             NSFileManager *fm = [NSFileManager defaultManager];
@@ -941,6 +1101,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
                     @"name": finalName,
                     @"isMain": @NO,
                     @"virtualIDFV": [[NSUUID UUID] UUIDString],
+                    @"virtualIDFA": [[NSUUID UUID] UUIDString],
                     @"isolateGC": @(isolateGC),
                     @"level": srcMeta[@"level"] ?: @0,
                     @"coins": srcMeta[@"coins"] ?: @0,
@@ -950,44 +1111,52 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
                 [slots addObject:cs];
                 manifest[@"nextSeq"] = @(seq + 1);
                 manifest[@"activeSlotId"] = targetId;
-                [self saveManifest:manifest];
+                logMsg = [NSString stringWithFormat:@"复制副本成功 -> %@", finalName];
+            } else {
+                logMsg = @"复制副本失败: 拷贝目录出错";
             }
+        } else {
+            logMsg = [NSString stringWithFormat:@"事务中止: backedUp=%d action=%@", backedUp ? 1 : 0, action ?: @"nil"];
         }
 
-        // Always clear pending flag after commit attempt
+        if (logMsg) {
+            manifest[@"lastCommitLog"] = logMsg;
+            [self saveManifest:manifest];
+        }
         [[NSFileManager defaultManager] removeItemAtPath:[self pendingPath] error:nil];
     }
 
-    // Install per-slot IDFV & Game Center isolation hooks before main()
+    // Install per-slot IDFV, IDFA & Game Center isolation hooks BEFORE main()
     NSDictionary *active = [self activeSlotDict];
     NSString *vIDFV = [active[@"virtualIDFV"] isKindOfClass:[NSString class]] ? active[@"virtualIDFV"] : nil;
+    NSString *vIDFA = [active[@"virtualIDFA"] isKindOfClass:[NSString class]] ? active[@"virtualIDFA"] : nil;
+    // Backfill virtualIDFA for v5.1 non-main slots if missing
+    if (![active[@"isMain"] boolValue] && vIDFV.length > 0 && vIDFA.length == 0) {
+        vIDFA = vIDFV;
+    }
     BOOL isoGC = [active[@"isolateGC"] boolValue];
-    CMInstallIdentityHooks(vIDFV, isoGC);
+    CMInstallIdentityHooks(vIDFV, vIDFA, isoGC);
 }
 
-// ================= Runtime Scheduling APIs =================
+// ================= Runtime Scheduling APIs (100% UIKit-Thread Safe!) =================
 
-- (BOOL)backupCurrentLiveStateToSlot:(NSString *)slotId {
-    CMForceNativeSave();
+- (void)refreshMetaOnlySafe {
     if (CMIsGameLoaded()) {
         [self updateActiveSlotStatsWithLevel:CMGetLevel()
                                        coins:CMGetInt("money")
                                         cash:CMGetInt("moneyCash")];
     }
+    [[NSUserDefaults standardUserDefaults] synchronize];
+    CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication);
+}
+
+- (BOOL)backupCurrentLiveStateToSlot:(NSString *)slotId {
+    [self refreshMetaOnlySafe];
     return [self backupLiveSandboxToSlot:slotId];
 }
 
-- (void)flushLiveAndUpdateMeta {
-    CMForceNativeSave();
-    if (CMIsGameLoaded()) {
-        [self updateActiveSlotStatsWithLevel:CMGetLevel()
-                                       coins:CMGetInt("money")
-                                        cash:CMGetInt("moneyCash")];
-    }
-}
-
 - (BOOL)scheduleNewGameWithName:(NSString *)name isolateGC:(BOOL)isolateGC {
-    [self flushLiveAndUpdateMeta];
+    [self refreshMetaOnlySafe];
     NSMutableDictionary *m = [self loadManifest];
     NSInteger seq = [m[@"nextSeq"] integerValue];
     if (seq < 2) seq = (NSInteger)[m[@"slots"] count] + 1;
@@ -1000,7 +1169,8 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
         @"targetName": (name.length > 0 ? name : [NSString stringWithFormat:@"新进度 #%ld", (long)seq]),
         @"isolateGC": @(isolateGC),
     };
-    return [self writePlist:pending toPath:[self pendingPath]];
+    BOOL ok = [self writePlist:pending toPath:[self pendingPath]];
+    return ok && [[NSFileManager defaultManager] fileExistsAtPath:[self pendingPath]];
 }
 
 - (BOOL)scheduleSwitchToSlot:(NSString *)targetSlotId {
@@ -1011,17 +1181,18 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
     if (![[NSFileManager defaultManager] fileExistsAtPath:[self slotDirForId:targetSlotId]]) {
         return NO;
     }
-    [self flushLiveAndUpdateMeta];
+    [self refreshMetaOnlySafe];
     NSDictionary *pending = @{
         @"action": @"switch",
         @"fromSlotId": curId,
         @"targetSlotId": targetSlotId,
     };
-    return [self writePlist:pending toPath:[self pendingPath]];
+    BOOL ok = [self writePlist:pending toPath:[self pendingPath]];
+    return ok && [[NSFileManager defaultManager] fileExistsAtPath:[self pendingPath]];
 }
 
 - (BOOL)scheduleCloneCurrentWithName:(NSString *)name isolateGC:(BOOL)isolateGC {
-    [self flushLiveAndUpdateMeta];
+    [self refreshMetaOnlySafe];
     NSMutableDictionary *m = [self loadManifest];
     NSInteger seq = [m[@"nextSeq"] integerValue];
     if (seq < 2) seq = (NSInteger)[m[@"slots"] count] + 1;
@@ -1034,7 +1205,8 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
         @"targetName": (name.length > 0 ? name : [NSString stringWithFormat:@"副本进度 #%ld", (long)seq]),
         @"isolateGC": @(isolateGC),
     };
-    return [self writePlist:pending toPath:[self pendingPath]];
+    BOOL ok = [self writePlist:pending toPath:[self pendingPath]];
+    return ok && [[NSFileManager defaultManager] fileExistsAtPath:[self pendingPath]];
 }
 
 - (BOOL)renameSlot:(NSString *)slotId toName:(NSString *)newName {
@@ -1150,7 +1322,6 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
         }
     }
     if (!dict) {
-        // One-time migration from v5.0 NSUserDefaults if present
         dict = [NSMutableDictionary dictionary];
         NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
         for (NSInteger i = 0; i < kFlagCount; i++) {
@@ -1249,7 +1420,6 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
         }
         if (self.floatButton.superview) return;
 
-        // Global 3-finger tap gesture to toggle stealth hide/show (screenshot/co-op safe)
         UITapGestureRecognizer *tripleTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onThreeFingerTap)];
         tripleTap.numberOfTouchesRequired = 3;
         tripleTap.numberOfTapsRequired = 1;
@@ -1314,14 +1484,13 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
     panel.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.22].CGColor;
     panel.hidden = YES;
 
-    // Draggable header
     UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 38)];
     UIPanGestureRecognizer *panelPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePanelPan:)];
     [header addGestureRecognizer:panelPan];
     [panel addSubview:header];
 
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(14, 9, w - 92, 22)];
-    title.text = @"Township 41.0.0 v5.1 多档防封";
+    title.text = @"Township 41.0.0 v5.2 多档防封";
     title.textColor = [UIColor whiteColor];
     title.font = [UIFont boldSystemFontOfSize:14.0];
     [header addSubview:title];
@@ -1344,7 +1513,6 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
     [closeBtn addTarget:self action:@selector(togglePanel) forControlEvents:UIControlEventTouchUpInside];
     [header addSubview:closeBtn];
 
-    // 4-Tab switcher: 功能 / 修改 / 补给 / 存档
     UISegmentedControl *tabs = [[UISegmentedControl alloc] initWithItems:@[@"功能(15)", @"数值修改", @"洗白补给", @"新开局/存档"]];
     tabs.frame = CGRectMake(12, 40, w - 24, 28);
     tabs.selectedSegmentIndex = 0;
@@ -1636,7 +1804,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
     toast.textColor = [UIColor colorWithRed:1.0 green:0.86 blue:0.40 alpha:1.0];
     toast.font = [UIFont monospacedSystemFontOfSize:10.5 weight:UIFontWeightMedium];
     toast.textAlignment = NSTextAlignmentCenter;
-    toast.text = @"v5.1 Ready | 多档位一键切换 + 长按隐身/三指唤出";
+    toast.text = @"v5.2 Ready | 全沙盒隔离新开局 + 长按隐身/三指唤出";
     self.toastLabel = toast;
     [panel addSubview:toast];
 
@@ -1680,14 +1848,14 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
     NSDictionary *active = [pm activeSlotDict];
     NSString *activeId = active[@"id"] ?: @"slot_main";
 
-    // Active Slot Banner Card
-    UIView *banner = [[UIView alloc] initWithFrame:CGRectMake(14, y, w - 28, 54)];
+    // Active Slot Banner Card + Last Commit Receipt
+    UIView *banner = [[UIView alloc] initWithFrame:CGRectMake(14, y, w - 28, 70)];
     banner.backgroundColor = [UIColor colorWithRed:0.10 green:0.22 blue:0.18 alpha:1.0];
     banner.layer.cornerRadius = 9;
     banner.layer.borderWidth = 1.0;
     banner.layer.borderColor = [UIColor colorWithRed:0.25 green:0.78 blue:0.52 alpha:0.65].CGColor;
 
-    UILabel *bTitle = [[UILabel alloc] initWithFrame:CGRectMake(10, 5, w - 48, 20)];
+    UILabel *bTitle = [[UILabel alloc] initWithFrame:CGRectMake(10, 5, w - 48, 19)];
     BOOL isMain = [active[@"isMain"] boolValue];
     BOOL isoGC  = [active[@"isolateGC"] boolValue];
     bTitle.text = [NSString stringWithFormat:@"当前：%@  %@",
@@ -1697,19 +1865,27 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
     bTitle.font = [UIFont boldSystemFontOfSize:12.5];
     [banner addSubview:bTitle];
 
-    UILabel *bSub = [[UILabel alloc] initWithFrame:CGRectMake(10, 27, w - 48, 20)];
+    UILabel *bSub = [[UILabel alloc] initWithFrame:CGRectMake(10, 26, w - 48, 17)];
     int32_t curLvl = CMIsGameLoaded() ? CMGetLevel() : [active[@"level"] intValue];
     int64_t curCoins = CMIsGameLoaded() ? CMGetInt("money") : [active[@"coins"] longLongValue];
     int64_t curCash  = CMIsGameLoaded() ? CMGetInt("moneyCash") : [active[@"cash"] longLongValue];
-    bSub.text = [NSString stringWithFormat:@"Lv.%d  金币:%@  绿钞:%@  (切换自动保存当前进度)",
+    bSub.text = [NSString stringWithFormat:@"Lv.%d  金币:%@  绿钞:%@",
                  curLvl, [self formatShortNumber:curCoins], [self formatShortNumber:curCash]];
-    bSub.textColor = [UIColor colorWithWhite:0.84 alpha:1.0];
-    bSub.font = [UIFont monospacedSystemFontOfSize:10.5 weight:UIFontWeightRegular];
-    bSub.adjustsFontSizeToFitWidth = YES;
+    bSub.textColor = [UIColor colorWithWhite:0.88 alpha:1.0];
+    bSub.font = [UIFont monospacedSystemFontOfSize:11.0 weight:UIFontWeightRegular];
     self.activeSlotSummaryLabel = bSub;
     [banner addSubview:bSub];
+
+    UILabel *bLog = [[UILabel alloc] initWithFrame:CGRectMake(10, 45, w - 48, 20)];
+    bLog.text = [NSString stringWithFormat:@"状态：%@", [pm lastCommitLog]];
+    bLog.textColor = [UIColor colorWithRed:1.0 green:0.90 blue:0.55 alpha:1.0];
+    bLog.font = [UIFont monospacedSystemFontOfSize:9.5 weight:UIFontWeightRegular];
+    bLog.adjustsFontSizeToFitWidth = YES;
+    bLog.minimumScaleFactor = 0.7;
+    [banner addSubview:bLog];
+
     [sScroll addSubview:banner];
-    y += 60;
+    y += 76;
 
     // Primary Action Row: New Game + Clone Current
     [sScroll addSubview:[self makeButtonWithFrame:CGRectMake(14, y, halfW, 36)
@@ -1727,7 +1903,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
     isoRow.backgroundColor = [UIColor colorWithWhite:0.14 alpha:1.0];
     isoRow.layer.cornerRadius = 8;
     UILabel *isoLbl = [[UILabel alloc] initWithFrame:CGRectMake(10, 4, w - 96, 30)];
-    isoLbl.text = @"新开局隔离设备ID与GameCenter\n(防Apple云端把主号覆盖到新号)";
+    isoLbl.text = @"新开局隔离IDFV/IDFA/GameCenter\n(防Playrix服务器与Apple云端拉回旧号)";
     isoLbl.textColor = [UIColor colorWithWhite:0.86 alpha:1.0];
     isoLbl.font = [UIFont systemFontOfSize:10.5];
     isoLbl.numberOfLines = 2;
@@ -1745,7 +1921,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
     // Section Label
     NSArray<NSDictionary *> *slots = [pm allSlots];
     UILabel *secLbl = [[UILabel alloc] initWithFrame:CGRectMake(14, y, w - 28, 18)];
-    secLbl.text = [NSString stringWithFormat:@"所有存档槽位 (%lu) · 不删热更包 · 切换秒进：",
+    secLbl.text = [NSString stringWithFormat:@"所有存档槽位 (%lu) · 全沙盒独立 · 保留热更包：",
                    (unsigned long)slots.count];
     secLbl.textColor = [UIColor colorWithWhite:0.70 alpha:1.0];
     secLbl.font = [UIFont boldSystemFontOfSize:11];
@@ -1852,7 +2028,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
 
 - (void)performCleanRestartWithMessage:(NSString *)msg {
     [self showToast:msg];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         _exit(0);
     });
@@ -1860,7 +2036,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
 
 - (void)onDefaultIsolateGCChanged:(UISwitch *)sw {
     [[CMProfileManager shared] setDefaultIsolateGC:sw.isOn];
-    [self showToast:sw.isOn ? @"新开局将自动隔离IDFV与GameCenter" : @"已关闭默认GameCenter隔离"];
+    [self showToast:sw.isOn ? @"新开局将自动隔离IDFV/IDFA/GameCenter" : @"已关闭默认GameCenter隔离"];
 }
 
 - (void)onStartNewGameTap {
@@ -1871,7 +2047,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
 
     UIAlertController *ac = [UIAlertController
         alertControllerWithTitle:@"开启全新进度 (新开局)"
-                         message:@"系统会先自动保存你当前的旧进度，不会丢失！\n确认后游戏将退出，你只需重新点击桌面图标打开游戏，即可进入 Lv.1 全新进度，随时可一键切回旧档。"
+                         message:@"系统会完整归档当前旧进度（Documents + Library/Saves + Library/Write + Keychain），并彻底清空进入 Lv.1 全新教程！\n确认后游戏将退出，重新点开图标即进入新进度。"
                   preferredStyle:UIAlertControllerStyleAlert];
     [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
         tf.placeholder = defaultName;
@@ -1885,9 +2061,9 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
         if (name.length == 0) name = defaultName;
         BOOL ok = [pm scheduleNewGameWithName:name isolateGC:[pm defaultIsolateGC]];
         if (ok) {
-            [self performCleanRestartWithMessage:@"旧档已落盘！正在退出，请重开游戏进入新进度"];
+            [self performCleanRestartWithMessage:@"指令已落盘！正在退出，请重开游戏进入 Lv.1 新进度"];
         } else {
-            [self showToast:@"新开局准备失败，请检查存储空间"];
+            [self showToast:@"写入切换指令失败，请检查存储空间"];
         }
     }]];
     [[self topViewController] presentViewController:ac animated:YES completion:nil];
@@ -1915,7 +2091,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
         if (name.length == 0) name = defaultName;
         BOOL ok = [pm scheduleCloneCurrentWithName:name isolateGC:[pm defaultIsolateGC]];
         if (ok) {
-            [self performCleanRestartWithMessage:@"副本已安排！正在退出，重开游戏即进入副本"];
+            [self performCleanRestartWithMessage:@"副本指令已落盘！重开游戏即进入副本"];
         } else {
             [self showToast:@"复制存档失败"];
         }
@@ -1933,7 +2109,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
 
     UIAlertController *ac = [UIAlertController
         alertControllerWithTitle:[NSString stringWithFormat:@"切换到「%@」", tname]
-                         message:@"系统将先自动保存当前进度，再切换到目标存档。\n确认后游戏将自动退出，请重新点击桌面图标打开即进入目标进度。"
+                         message:@"系统将先自动备份当前进度，再完整还原目标存档。\n确认后游戏将自动退出，重新点击桌面图标即进入目标进度。"
                   preferredStyle:UIAlertControllerStyleAlert];
     [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [ac addAction:[UIAlertAction actionWithTitle:@"保存并切换"
@@ -1941,7 +2117,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
                                          handler:^(UIAlertAction * _Nonnull action) {
         BOOL ok = [pm scheduleSwitchToSlot:tid];
         if (ok) {
-            [self performCleanRestartWithMessage:[NSString stringWithFormat:@"已安排切换至「%@」，重开游戏即生效", tname]];
+            [self performCleanRestartWithMessage:[NSString stringWithFormat:@"已安排切换至「%@」，重开即生效", tname]];
         } else {
             [self showToast:@"目标槽位尚未有备份文件，无法切换"];
         }
@@ -1954,7 +2130,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
     NSString *aid = [pm activeSlotId];
     BOOL ok = [pm backupCurrentLiveStateToSlot:aid];
     [self rebuildSavesPage];
-    [self showToast:ok ? @"当前进度已立即落盘并快照备份成功" : @"备份失败，请稍后重试"];
+    [self showToast:ok ? @"当前进度已快照备份成功" : @"备份失败，请稍后重试"];
 }
 
 - (void)onRenameSlotTap:(UIButton *)sender {
@@ -2302,7 +2478,7 @@ __attribute__((constructor))
 static void CoreMetricsInit(void) {
     @autoreleasepool {
         // 1. Commit any pending New-Game / Slot-Switch / Clone transaction BEFORE main()
-        //    and install per-slot IDFV & GameCenter isolation hooks.
+        //    and install per-slot IDFV, IDFA & GameCenter isolation hooks.
         [[CMProfileManager shared] bootstrapAndCommitPendingOnLaunch];
 
         // 2. Restore toggle flags from isolated mod_prefs.plist

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 r"""
-Township (梦想城镇) v41.0.0 IPA Patcher & Stealth Dylib Injector (v5.1 Multi-Slot & Ultra Anti-Ban).
+Township (梦想城镇) v41.0.0 IPA Patcher & Stealth Dylib Injector (v5.2 Multi-Slot Fixed & Ultra Anti-Ban).
 
 v5.0 Complete Architecture:
   1) Permanent Sideload Compatibility, Ultra Anti-Ban Shield & BundleID Spoof (31 verified ARM64 sites):
@@ -844,7 +844,7 @@ def process_ipa(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Township 41.0.0 IPA Patcher & Stealth Dylib Injector (v5.1)")
+    ap = argparse.ArgumentParser(description="Township 41.0.0 IPA Patcher & Stealth Dylib Injector (v5.2)")
     ap.add_argument("--ipa", required=True, help="Path to Township 41.0.0 IPA")
     ap.add_argument("--out", required=True, help="Output modified IPA path")
     ap.add_argument("--toggleable", action="store_true", help="Install 31-site Ultra Anti-Ban + 23 live trampolines")
