@@ -6,10 +6,11 @@ on:
     paths:
       - 'TownshipMod.mm'
       - 'Makefile'
+      - '.github/workflows/build.yml'
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - name: Compile arm64 dylib
