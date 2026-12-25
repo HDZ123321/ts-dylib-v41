@@ -80,15 +80,25 @@ ORIG_INSNS = {
     0x341E5B0: [0x1B1AFF69],
     0x341E5DC: [0x1B0AFD29],
     0x3420C54: [0x4B1403F7],
-    # v6.0 Black-Tech Perks, SeasonPass, Ship Speed, Skins & Profile Unlocks
+    # v6.0/v6.1 Black-Tech Perks, SeasonPass, Train/Ship Speed, Skins & Profile Unlocks
     0x2881308: [0xA9BC5FF8],
     0x2881654: [0xD101C3FF],
     0x2881850: [0x6DBC23E9],
+    0x28818F0: [0xD10183FF],
+    0x1C0D0A8: [0xD101C3FF],
     0x1EAA4E8: [0xF9402C08],
     0x20BA388: [0xD10103FF],
+    # Legacy v6.0 Profile config sites (restored cleanly if present)
     0x1A991E0: [0xD10183FF],
     0x1A993C0: [0xD10183FF],
     0x1A994B0: [0xD10183FF],
+    # v6.1 Real PlayerProfile unlock loops (Frames/Avatars/Signs/Badges/Styles) & instance capture
+    0x1A962C4: [0xA9BE4FF4],
+    0x1A963B4: [0x3940A2A8],
+    0x1A96494: [0x394142A8],
+    0x1A96580: [0x394142A8],
+    0x1A96674: [0x394382A8],
+    0x1A96760: [0x394142A8],
     0x209EB98: [0xBD002000],
     # Resign compat sites
     0x34D4D1C: [0xD10203FF, 0x6D0223E9],
@@ -830,6 +840,74 @@ def apply_toggleable_trampolines(macho: bytearray) -> None:
         struct.pack_into("<I", macho, hook_foff, enc_b(hook_va, tramp_va))
         print(f"[TOGGLE +{hex(flag_off)}] {name:28s} @ {hex(hook_va)} -> cave {hex(tramp_va)}")
 
+    def hook_ret_float_001(name: str, hook_foff: int, flag_off: int, orig_u32: int) -> None:
+        """
+        When flag[flag_off] != 0, immediately return 0.01f in s0 (99% speedup);
+        else execute orig_u32 and resume at hook_va + 4.
+        """
+        hook_va = BASE_VA + hook_foff
+        cur = struct.unpack_from("<I", macho, hook_foff)[0]
+        if cur != orig_u32:
+            raise RuntimeError(f"Mismatch @ {hex(hook_va)} ({name}): expected {hex(orig_u32)}, got {hex(cur)}")
+        pc = cursor_va
+        ret_va = hook_va + 4
+        tramp = [
+            enc_adrp(pc, FLAG_TABLE_VA, 16),        # +0  adrp x16, FLAG_TABLE_VA
+            enc_ldrb_uimm(16, 16, flag_off),        # +4  ldrb w16, [x16, #flag_off]
+            enc_cbz(16, 5, nz=False),               # +8  cbz  w16, +28 (orig)
+            0x529AE150,                             # +12 movz w16, #0xd70a
+            0x72A78470,                             # +16 movk w16, #0x3c23, lsl #16 (0.01f)
+            0x1E270200,                             # +20 fmov s0, w16
+            0xD65F03C0,                             # +24 ret
+            orig_u32,                               # +28 orig_u32
+            enc_b(pc + 32, ret_va),                 # +32 b ret_va
+        ]
+        tramp_va = emit(tramp)
+        struct.pack_into("<I", macho, hook_foff, enc_b(hook_va, tramp_va))
+        print(f"[TOGGLE +{hex(flag_off)}] {name:28s} @ {hex(hook_va)} -> cave {hex(tramp_va)} (ret 0.01f)")
+
+    def hook_branch_if_flag(name: str, hook_foff: int, flag_off: int, orig_u32: int, dst_va: int) -> None:
+        """
+        When flag[flag_off] != 0, branch directly to dst_va (force unlock path);
+        else execute orig_u32 and resume at hook_va + 4.
+        """
+        hook_va = BASE_VA + hook_foff
+        cur = struct.unpack_from("<I", macho, hook_foff)[0]
+        if cur != orig_u32:
+            raise RuntimeError(f"Mismatch @ {hex(hook_va)} ({name}): expected {hex(orig_u32)}, got {hex(cur)}")
+        pc = cursor_va
+        ret_va = hook_va + 4
+        tramp = [
+            enc_adrp(pc, FLAG_TABLE_VA, 16),        # +0  adrp x16, FLAG_TABLE_VA
+            enc_ldrb_uimm(16, 16, flag_off),        # +4  ldrb w16, [x16, #flag_off]
+            enc_cbz(16, 2, nz=False),               # +8  cbz  w16, +16 (orig)
+            enc_b(pc + 12, dst_va),                 # +12 b    dst_va (force unlock!)
+            orig_u32,                               # +16 orig_u32
+            enc_b(pc + 20, ret_va),                 # +20 b    ret_va
+        ]
+        tramp_va = emit(tramp)
+        struct.pack_into("<I", macho, hook_foff, enc_b(hook_va, tramp_va))
+        print(f"[TOGGLE +{hex(flag_off)}] {name:28s} @ {hex(hook_va)} -> cave {hex(tramp_va)} (jump {hex(dst_va)})")
+
+    def hook_capture_x0_ptr(name: str, hook_foff: int, slot_off: int, orig_u32: int) -> None:
+        """Store x0 into [FLAG_TABLE_VA + slot_off], then execute orig_u32 and resume."""
+        hook_va = BASE_VA + hook_foff
+        cur = struct.unpack_from("<I", macho, hook_foff)[0]
+        if cur != orig_u32:
+            raise RuntimeError(f"Mismatch @ {hex(hook_va)} ({name}): expected {hex(orig_u32)}, got {hex(cur)}")
+        pc = cursor_va
+        ret_va = hook_va + 4
+        str_x0 = 0xF9000200 | (((slot_off >> 3) & 0xFFF) << 10)  # str x0, [x16, #slot_off]
+        tramp = [
+            enc_adrp(pc, FLAG_TABLE_VA, 16),        # +0  adrp x16, FLAG_TABLE_VA
+            str_x0,                                 # +4  str  x0, [x16, #slot_off]
+            orig_u32,                               # +8  orig_u32
+            enc_b(pc + 12, ret_va),                 # +12 b    ret_va
+        ]
+        tramp_va = emit(tramp)
+        struct.pack_into("<I", macho, hook_foff, enc_b(hook_va, tramp_va))
+        print(f"[ENGINE]    {name:28s} @ {hex(hook_va)} -> cave {hex(tramp_va)} (ptr @ +{hex(slot_off)})")
+
     # ===== Permanent #31: Backend Package BundleID Spoof =====
     install_backend_bundleid_spoof(0x1D9D784, 0x945CFECE)
 
@@ -881,21 +959,28 @@ def apply_toggleable_trampolines(macho: bytearray) -> None:
     hook_dual_mode_spend("SpendCoins HUD delta #2",    0x341E5DC, 1,  0x1B0AFD29, 0x2A1F03E9, 0x1B0A7D29)
     hook_dual_mode_spend("SpendCash  HUD delta",       0x3420C54, 0,  0x4B1403F7, 0x2A1F03F7, 0x2A1403F7)
 
-    # ===== v6.0: Black-Tech 99% Speedups, 1000% Heli Coins, SeasonPass, Skins & Profile Unlocks =====
+    # ===== v6.0/v6.1: Black-Tech 99% Speedups, 1000% Heli Coins, SeasonPass, Skins & Real Profile Unlocks =====
     # C++ dynamic dispatch bridges for all SP_Boost* perks (harvest/farms/build/factory/train/air/heli/market)
     hook_c_int_override("SP::IsBoostActive",           0x2881308, 0x40, 0xA9BC5FF8)
     hook_c_int_override("SP::GetBoostLevel",           0x2881654, 0x48, 0xD101C3FF)
     hook_c_double_override("SP::GetBoostValue",        0x2881850, 0x50, 0x6DBC23E9)
+    hook_c_double_override("SP::GetBoostValueMulti",   0x28818F0, 0x50, 0xD10183FF)
+    # Train 99% travel speedup (Flag #19 @ +0x23 -> GetTrainTimeMult returns 0.01f regardless of season cfg)
+    hook_ret_float_001("Train99Speedup (GetTimeMult)", 0x1C0D0A8, 0x23, 0xD101C3FF)
     # Island ship 99% travel speedup (Flag #20 @ +0x24)
     hook_ship_speed99("IslandShip99Speedup",           0x209EB98, 0x24, 0xBD002000)
     # Golden Pass live unlock (Flag #22 @ +0x26)
     hook_ret_const32("SeasonPassGoldenTicket",         0x1EAA4E8, 0x26, 0xF9402C08, 1)
     # All Skins live unlock (Flag #23 @ +0x27)
     hook_ret_const32("SkinManager::IsSkinOwned",       0x20BA388, 0x27, 0xD10103FF, 1)
-    # All Profile Frames / Colored Styles / Badges live unlock (Flag #24 @ +0x28)
-    hook_ret_const32("Profile::IsFrameUnlocked",       0x1A991E0, 0x28, 0xD10183FF, 1)
-    hook_ret_const32("Profile::IsStyleUnlocked",       0x1A993C0, 0x28, 0xD10183FF, 1)
-    hook_ret_const32("Profile::IsBadgeUnlocked",       0x1A994B0, 0x28, 0xD10183FF, 1)
+    # Capture PlayerProfile* singleton @ RefreshAllUnlocks (0x101A962C4 -> slot +0x58)
+    hook_capture_x0_ptr("Profile::CaptureSingleton",   0x1A962C4, 0x58, 0xA9BE4FF4)
+    # Real All Profile Unlocks: Frames / Avatars / Signs / Badges / Colored Styles (Flag #24 @ +0x28)
+    hook_branch_if_flag("Profile::UnlockAllFrames",    0x1A963B4, 0x28, 0x3940A2A8, 0x101A963CC)
+    hook_branch_if_flag("Profile::UnlockAllAvatars",   0x1A96494, 0x28, 0x394142A8, 0x101A964AC)
+    hook_branch_if_flag("Profile::UnlockAllSigns",     0x1A96580, 0x28, 0x394142A8, 0x101A96598)
+    hook_branch_if_flag("Profile::UnlockAllBadges",    0x1A96674, 0x28, 0x394382A8, 0x101A9668C)
+    hook_branch_if_flag("Profile::UnlockAllStyles",    0x1A96760, 0x28, 0x394142A8, 0x101A96778)
 
     print(f"[CAVE]  Total trampoline code: {cursor_va - CODE_CAVE_VA} bytes @ {hex(CODE_CAVE_VA)}")
     print(f"[FLAGS] Shared toggle table @ {hex(FLAG_TABLE_VA)} (v5: +0x00..0x0F, v6: +0x20..0x2F)")

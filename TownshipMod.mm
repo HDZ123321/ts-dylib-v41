@@ -38,6 +38,7 @@ static constexpr uintptr_t kVA_MaterialTableVec  = 0x107CE0AD0ULL; // std::vecto
 static constexpr uintptr_t kVA_ActiveSPList      = 0x107C51A78ULL; // { ptr* begin, uint64_t count }
 static constexpr uintptr_t kVA_IslandsMgrPtr     = 0x107CD24D0ULL;
 static constexpr uintptr_t kVA_FactoryMgrPtr     = 0x107CCB7D0ULL;
+static constexpr uintptr_t kVA_BuildingMgrPtr    = 0x107CD0740ULL;
 static constexpr uintptr_t kVA_SaveGame          = 0x1033E48F4ULL;
 static constexpr uintptr_t kVA_AddCoinsWrap      = 0x1033ECC68ULL;
 static constexpr uintptr_t kVA_AddCashWrap       = 0x1033ECD74ULL;
@@ -50,6 +51,7 @@ static constexpr uintptr_t kVA_AddExpandCoupon   = 0x10340E0E8ULL;
 static constexpr uintptr_t kVA_LevelMgrUpdate    = 0x1015CB670ULL;
 static constexpr uintptr_t kVA_LevelMgrExpNext   = 0x1015CFD50ULL;
 static constexpr uintptr_t kVA_BonusObjCtor      = 0x1009308C0ULL;
+static constexpr uintptr_t kVA_CostBufCtor       = 0x102239FD8ULL;
 static constexpr uintptr_t kVA_HasNextUpgrade    = 0x10223A0F8ULL;
 static constexpr uintptr_t kVA_GetFactoryNextUp  = 0x10223BEF8ULL;
 static constexpr uintptr_t kVA_GetTrainNextUp    = 0x10223C20CULL;
@@ -57,13 +59,18 @@ static constexpr uintptr_t kVA_GetIslandNextUp   = 0x10223C39CULL;
 static constexpr uintptr_t kVA_UpgradeFactory    = 0x10223B1BCULL;
 static constexpr uintptr_t kVA_UpgradeTrain      = 0x10223B6BCULL;
 static constexpr uintptr_t kVA_UpgradeIsland     = 0x10223B95CULL;
+static constexpr uintptr_t kVA_PostUpFactory     = 0x10223C888ULL;
+static constexpr uintptr_t kVA_IsHomeIsland      = 0x10068BEF8ULL;
 static constexpr uintptr_t kVA_GetIslandsVec     = 0x100566EF0ULL;
 static constexpr uintptr_t kVA_GetFactoriesVec   = 0x100EB3BBCULL;
 static constexpr uintptr_t kVA_FreeStrVec        = 0x100040A50ULL;
 static constexpr uintptr_t kVA_ShipTimerChanged  = 0x10153A0C4ULL;
+static constexpr uintptr_t kVA_SPEnsureList      = 0x10287F594ULL;
 static constexpr uintptr_t kVA_SPActivateTicket  = 0x101FB0BD8ULL;
+static constexpr uintptr_t kVA_SPAddPoints       = 0x101FBB330ULL;
 static constexpr uintptr_t kVA_SPGetMaxPoints    = 0x101FB75B8ULL;
 static constexpr uintptr_t kVA_SPIsRunning       = 0x101FBBD04ULL;
+static constexpr uintptr_t kVA_ProfRefreshAll    = 0x101A962C4ULL;
 static constexpr uintptr_t kVA_SendUIMessage     = 0x101452D84ULL;
 static constexpr uintptr_t kVA_GetInt            = 0x1020B225CULL;
 static constexpr uintptr_t kVA_SetInt            = 0x1020B2ECCULL;
@@ -78,6 +85,7 @@ static constexpr uintptr_t kVA_TickPendingFlag   = 0x107D36018ULL; // volatile u
 static constexpr uintptr_t kVA_SPActiveSlot      = 0x107D36040ULL; // int32_t (*)(const CMCppString *)
 static constexpr uintptr_t kVA_SPLevelSlot       = 0x107D36048ULL; // int32_t (*)(const CMCppString *)
 static constexpr uintptr_t kVA_SPValueSlot       = 0x107D36050ULL; // double  (*)(const CMCppString *, int32_t)
+static constexpr uintptr_t kVA_ProfilePtrSlot    = 0x107D36058ULL; // void *PlayerProfile captured live
 static constexpr int64_t   kShadowXorKey         = 0x1E5D6A06LL;
 
 enum CMFlagIndex : NSInteger {
@@ -176,7 +184,7 @@ using FnGetLevel         = int32_t (*)(void *gameInfo);
 using FnUpdateCashGHash  = void (*)(int32_t cash);
 using FnSaveGame         = void (*)(void *gameInfo, uint64_t params);
 using FnAddCoinsWrap     = void (*)(void *gameInfo, int32_t amount, const CMCppString *src, bool notifyHUD);
-using FnAddCashWrap      = void (*)(void *gameInfo, int32_t amount, const CMCppString *src, const CMCppString *detail, bool notifyHUD, bool isPaid);
+using FnAddCashWrap      = void (*)(void *gameInfo, int32_t amount, const CMCppString *src, const CMXorInt *xParam, bool notifyHUD, bool isPaid);
 using FnAddExperience    = void (*)(void *gameInfo, int32_t delta, const CMCppString *src);
 using FnSetExperience    = void (*)(void *gameInfo, const int64_t *newExpPtr);
 using FnSetMaterialCount = void (*)(void *gameInfo, const CMCppString *matId, int32_t newCount);
@@ -185,6 +193,7 @@ using FnAddFreeCoupon    = void (*)(void *gameInfo, int32_t delta, const CMCppSt
 using FnLevelMgrUpdate   = void (*)(void *levelMgr);
 using FnLevelMgrExpNext  = int64_t (*)(void *levelMgr);
 using FnBonusObjCtor     = void (*)(void *bonusObj);
+using FnCostBufCtor      = void (*)(void *costBuf);
 using FnHasNextUpgrade   = bool (*)(const void *bonusObj);
 using FnGetFactoryNextUp = void (*)(void *upMgr, const CMCppString *factoryId, void *bonusObj, void *costBuf);
 using FnGetTrainNextUp   = void (*)(void *upMgr, int32_t trainId, void *bonusObj, void *costBuf);
@@ -192,13 +201,17 @@ using FnGetIslandNextUp  = void (*)(void *upMgr, const CMCppString *islandId, vo
 using FnUpgradeFactory   = void (*)(void *upMgr, const CMCppString *factoryId, const void *bonusObj);
 using FnUpgradeTrain     = void (*)(void *upMgr, int32_t trainId, const void *bonusObj);
 using FnUpgradeIsland    = void (*)(void *upMgr, const CMCppString *islandId, const void *bonusObj);
+using FnPostUpFactory    = void (*)(void *upMgr, int32_t arg);
+using FnIsHomeIsland     = bool (*)(const void *islandPtr);
 using FnGetIslandsVec    = const void *(*)(void *islandsMgr);
-using FnGetFactoriesVec  = CMFactoryStrVec (*)(void *factoryMgr);
 using FnFreeStrVec       = void (*)(CMFactoryStrVec **vecPtrAddr);
 using FnShipTimerChanged = void (*)(void *islandsMgr, const CMCppString *islandId, double scale);
-using FnSPActivateTicket = void (*)(void *spData, bool flag1, bool flag2);
+using FnSPEnsureList     = void (*)(void);
+using FnSPActivateTicket = void (*)(void *spData, bool sendClanGift, bool flag2);
+using FnSPAddPoints      = void (*)(void *spData, int32_t delta);
 using FnSPGetMaxPoints   = int32_t (*)(void *spRewardsSub);
 using FnSPIsRunning      = bool (*)(void *spEntry);
+using FnProfRefreshAll   = void (*)(void *profilePtr);
 using FnSendUIMessage    = void (*)(const CMCppString *target, const CMCppString *msg);
 
 static inline uintptr_t MainImageSlide(void) {
@@ -391,21 +404,23 @@ static inline int64_t CMNativeApplyCashOnGameThread(int64_t amount, BOOL setMode
     int64_t cur = CMGetInt("moneyCash");
     int64_t target = setMode ? amount : (cur + amount);
     if (target < 0) target = 0;
-    if (target > 200000000LL) target = 200000000LL;
+    if (target > 1500000000LL) target = 1500000000LL;
 
     volatile uint8_t *flags = FlagTablePtr();
     uint8_t savedGain10x = flags[kFlagGain10x];
     flags[kFlagGain10x] = 0;
 
-    CMCppString src, detail;
+    CMCppString src;
     CMInitCppString(&src, "reward");
-    CMInitCppString(&detail, "");
+    CMXorInt xZero;
+    xZero.key = 0x5A3C9E17U;
+    xZero.enc = 0x5A3C9E17U; // decodes to 0
     FnAddCashWrap fnAdd = (FnAddCashWrap)(MainImageSlide() + kVA_AddCashWrap);
 
     if (target > cur) {
         int64_t diff = target - cur;
-        int32_t delta = (diff > 200000000LL) ? 200000000 : (int32_t)diff;
-        fnAdd(GameInfoPtr(), delta, &src, &detail, true, false);
+        int32_t delta = (diff > 1500000000LL) ? 1500000000 : (int32_t)diff;
+        fnAdd(GameInfoPtr(), delta, &src, &xZero, true, false);
     } else if (target < cur) {
         CMSetInt("moneyCash", target);
     }
@@ -470,6 +485,8 @@ static inline NSInteger CMNativeAddAllEngineMaterialsOnGameThread(int32_t delta)
     NSInteger applied = 0;
     for (size_t i = 0; i < count; i++) {
         const uint8_t *elem = beginPtr + i * 0x140;
+        // Official filter @ 0x1027FC4AC: only real storable materials have byte[+0x138] == 1
+        if (elem[0x138] != 1) continue;
         size_t slen = 0;
         const char *idStr = CMReadCppString(elem, &slen);
         if (!idStr || slen == 0 || slen > 48) continue;
@@ -483,6 +500,10 @@ static inline NSInteger CMNativeAddAllEngineMaterialsOnGameThread(int32_t delta)
         }
         if (!valid) continue;
         buf[slen] = '\0';
+        // Skip pseudo-packs and special telemetry keys checked inside SetMaterialCount
+        if (strcmp(buf, "materialsPack") == 0 || strcmp(buf, "levelup") == 0 || strcmp(buf, "AirScore") == 0) {
+            continue;
+        }
         CMNativeApplyMaterialOnGameThread(buf, delta, NO);
         applied++;
     }
@@ -543,10 +564,23 @@ static inline int32_t CMClassifySPPerk(const CMCppString *perkName, int32_t *out
             if (outValue) *outValue = 0.01;
             return 1;
         }
-        if ((len == 17 && memcmp(s, "SP_BoostTrainMats", 17) == 0) ||
-            (len == 17 && memcmp(s, "SP_LoadAirPremium", 17) == 0)) {
-            if (outLevel) *outLevel = 100;
+        // TrainMats uses level directly as multiplier/count (2 = double mats, never 100!)
+        if (len >= 17 && memcmp(s, "SP_BoostTrainMats", 17) == 0) {
+            if (outLevel) *outLevel = 2;
             if (outValue) *outValue = 2.0;
+            return 1;
+        }
+        if (len == 17 && memcmp(s, "SP_LoadAirPremium", 17) == 0) {
+            if (outLevel) *outLevel = 1;
+            if (outValue) *outValue = 2.0;
+            return 1;
+        }
+    }
+    // 4b. 仓库扩容 SP_BoostStorageCapacity (Flag #6 联动显示)
+    if (*CMFlagSlotPtr(kFlagUnlimBarn)) {
+        if (len == 23 && memcmp(s, "SP_BoostStorageCapacity", 23) == 0) {
+            if (outLevel) *outLevel = 10000;
+            if (outValue) *outValue = 100.0;
             return 1;
         }
     }
@@ -610,17 +644,24 @@ static inline void CMNativeAddCouponEnumOnGameThread(int32_t couponEnum, int32_t
 
 static inline void CMNativeAddAll7CouponsOnGameThread(int32_t delta) {
     if (delta <= 0) return;
-    // Enum 1: Factory Upgrade, 2: Train Upgrade, 3: Island Upgrade, 4: Load Train/Airport, 5: Hire Dealer
+    // Enum 1: UpgradeFactory, 2: UpgradeTrain, 3: UpgradeIsland, 4: LoadTrainAirport, 5: HireDealer
     for (int32_t e = 1; e <= 5; e++) {
         CMNativeAddCouponEnumOnGameThread(e, delta);
     }
     // Expansion Coupon (freeExpansionCount) & Barn Upgrade Coupon (freeIncAmbarCapacity)
     CMCppString src;
     CMInitCppString(&src, "reward");
-    FnAddFreeCoupon fnExp  = (FnAddFreeCoupon)(MainImageSlide() + kVA_AddExpandCoupon);
-    FnAddFreeCoupon fnBarn = (FnAddFreeCoupon)(MainImageSlide() + kVA_AddBarnCoupon);
+    uintptr_t slide = MainImageSlide();
+    FnAddFreeCoupon fnExp  = (FnAddFreeCoupon)(slide + kVA_AddExpandCoupon);
     fnExp(GameInfoPtr(), delta, &src);
-    fnBarn(GameInfoPtr(), delta, &src);
+    // AddBarnCoupon accesses [BuildingMgrPtr] when gi[0x98D]==1 && gi[0xF4]==1; guard safely
+    void *bldMgr = *(void **)(slide + kVA_BuildingMgrPtr);
+    if (bldMgr) {
+        FnAddFreeCoupon fnBarn = (FnAddFreeCoupon)(slide + kVA_AddBarnCoupon);
+        fnBarn(GameInfoPtr(), delta, &src);
+    } else {
+        CMSetInt("freeIncAmbarCapacity", CMGetInt("freeIncAmbarCapacity") + delta);
+    }
     CMNotifyMaterialUIUpdate();
     CMMarkGameInfoDirty();
 }
@@ -635,44 +676,74 @@ static inline void CMNativeAdd3GemsOnGameThread(int32_t delta) {
     };
     const char *fallbacks[3] = {"gem1", "gem2", "gem3"};
     for (int i = 0; i < 3; i++) {
-        const char *k = (dynKeys[i] && dynKeys[i][0] >= 0x21 && dynKeys[i][0] <= 0x7E) ? dynKeys[i] : fallbacks[i];
+        uintptr_t p = (uintptr_t)dynKeys[i];
+        const char *k = (p >= 0x100000000ULL && dynKeys[i][0] >= 0x21 && dynKeys[i][0] <= 0x7E)
+                        ? dynKeys[i] : fallbacks[i];
         CMNativeApplyMaterialOnGameThread(k, delta, NO);
     }
     CMNotifyMaterialUIUpdate();
 }
 
+// Explicit ARM64 x8 indirect-return call for GetFactoriesVec (0x100EB3BBC) to guarantee exact C++ ABI
+static inline void CMCallGetFactoriesVec(void *factoryMgr, CMFactoryStrVec *outVec) {
+    memset(outVec, 0, sizeof(*outVec));
+    uintptr_t fnAddr = MainImageSlide() + kVA_GetFactoriesVec;
+#if defined(__aarch64__)
+    register void *r_x0 __asm__("x0") = factoryMgr;
+    register CMFactoryStrVec *r_x8 __asm__("x8") = outVec;
+    register uintptr_t r_fn __asm__("x9") = fnAddr;
+    __asm__ volatile(
+        "blr %[fn]"
+        : "+r"(r_x0), "+r"(r_x8), "+r"(r_fn)
+        :
+        : "x1", "x2", "x3", "x4", "x5", "x6", "x7",
+          "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x30",
+          "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7",
+          "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23",
+          "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31",
+          "memory", "cc"
+    );
+#else
+    (void)factoryMgr;
+    (void)fnAddr;
+#endif
+}
+
 static inline void CMNativeMaxAllUpgradesOnGameThread(NSInteger *outFactories, NSInteger *outTrains, NSInteger *outIslands) {
     NSInteger nFact = 0, nTrain = 0, nIsl = 0;
+    if (outFactories) *outFactories = 0;
+    if (outTrains)    *outTrains = 0;
+    if (outIslands)   *outIslands = 0;
+
     uint8_t *gi = (uint8_t *)GameInfoPtr();
-    if (!gi || gi[0xF4] == 0) {
-        if (outFactories) *outFactories = 0;
-        if (outTrains)    *outTrains = 0;
-        if (outIslands)   *outIslands = 0;
-        return;
-    }
+    if (!gi || gi[0x98D] == 0 || gi[0xF4] == 0) return;
     void *upMgr = *(void **)(gi + 0x700);
     if (!upMgr) return;
 
     uintptr_t slide = MainImageSlide();
-    FnBonusObjCtor     fnCtor  = (FnBonusObjCtor)(slide + kVA_BonusObjCtor);
-    FnHasNextUpgrade   fnHas   = (FnHasNextUpgrade)(slide + kVA_HasNextUpgrade);
-    FnGetFactoryNextUp fnGetF  = (FnGetFactoryNextUp)(slide + kVA_GetFactoryNextUp);
-    FnGetTrainNextUp   fnGetT  = (FnGetTrainNextUp)(slide + kVA_GetTrainNextUp);
-    FnGetIslandNextUp  fnGetI  = (FnGetIslandNextUp)(slide + kVA_GetIslandNextUp);
-    FnUpgradeFactory   fnUpF   = (FnUpgradeFactory)(slide + kVA_UpgradeFactory);
-    FnUpgradeTrain     fnUpT   = (FnUpgradeTrain)(slide + kVA_UpgradeTrain);
-    FnUpgradeIsland    fnUpI   = (FnUpgradeIsland)(slide + kVA_UpgradeIsland);
+    FnBonusObjCtor     fnCtor     = (FnBonusObjCtor)(slide + kVA_BonusObjCtor);
+    FnCostBufCtor      fnCostCtor = (FnCostBufCtor)(slide + kVA_CostBufCtor);
+    FnHasNextUpgrade   fnHas      = (FnHasNextUpgrade)(slide + kVA_HasNextUpgrade);
+    FnGetFactoryNextUp fnGetF     = (FnGetFactoryNextUp)(slide + kVA_GetFactoryNextUp);
+    FnGetTrainNextUp   fnGetT     = (FnGetTrainNextUp)(slide + kVA_GetTrainNextUp);
+    FnGetIslandNextUp  fnGetI     = (FnGetIslandNextUp)(slide + kVA_GetIslandNextUp);
+    FnUpgradeFactory   fnUpF      = (FnUpgradeFactory)(slide + kVA_UpgradeFactory);
+    FnUpgradeTrain     fnUpT      = (FnUpgradeTrain)(slide + kVA_UpgradeTrain);
+    FnUpgradeIsland    fnUpI      = (FnUpgradeIsland)(slide + kVA_UpgradeIsland);
+    FnPostUpFactory    fnPostF    = (FnPostUpFactory)(slide + kVA_PostUpFactory);
+    FnIsHomeIsland     fnIsHome   = (FnIsHomeIsland)(slide + kVA_IsHomeIsland);
 
-    uint8_t bonusObj[128];
-    uint64_t costBuf[8];
+    alignas(16) uint8_t bonusObj[128];
+    alignas(16) uint8_t costBuf[128];
 
-    // 1. Max all 3 Trains (trainId 1..3, up to 30 upgrades each)
+    // 1. Max all 3 Trains (trainId 1..3, up to 35 upgrades each)
     for (int32_t tid = 1; tid <= 3; tid++) {
         BOOL upgraded = NO;
-        for (int step = 0; step < 30; step++) {
+        for (int step = 0; step < 35; step++) {
             memset(bonusObj, 0, sizeof(bonusObj));
             memset(costBuf, 0, sizeof(costBuf));
             fnCtor(bonusObj);
+            fnCostCtor(costBuf); // CRITICAL: initializes internal int32* pointers at +0x10..+0x28!
             fnGetT(upMgr, tid, bonusObj, costBuf);
             if (!fnHas(bonusObj)) break;
             fnUpT(upMgr, tid, bonusObj);
@@ -681,7 +752,7 @@ static inline void CMNativeMaxAllUpgradesOnGameThread(NSInteger *outFactories, N
         if (upgraded) nTrain++;
     }
 
-    // 2. Max all Islands via IslandsManager @ 0x107CD24D0
+    // 2. Max all 4 Islands via IslandsManager @ 0x107CD24D0 (skip "home" town!)
     void *islandsMgr = *(void **)(slide + kVA_IslandsMgrPtr);
     if (islandsMgr) {
         FnGetIslandsVec fnGetIsls = (FnGetIslandsVec)(slide + kVA_GetIslandsVec);
@@ -692,13 +763,14 @@ static inline void CMNativeMaxAllUpgradesOnGameThread(NSInteger *outFactories, N
             if (beg && end && end > beg && (uintptr_t)(end - beg) <= 32) {
                 for (uint8_t *const *it = beg; it < end; ++it) {
                     uint8_t *isl = *it;
-                    if (!isl) continue;
+                    if (!isl || fnIsHome(isl)) continue;
                     const CMCppString *islName = (const CMCppString *)(isl + 8);
                     BOOL upgraded = NO;
-                    for (int step = 0; step < 30; step++) {
+                    for (int step = 0; step < 35; step++) {
                         memset(bonusObj, 0, sizeof(bonusObj));
                         memset(costBuf, 0, sizeof(costBuf));
                         fnCtor(bonusObj);
+                        fnCostCtor(costBuf);
                         fnGetI(upMgr, islName, bonusObj, costBuf);
                         if (!fnHas(bonusObj)) break;
                         fnUpI(upMgr, islName, bonusObj);
@@ -713,9 +785,9 @@ static inline void CMNativeMaxAllUpgradesOnGameThread(NSInteger *outFactories, N
     // 3. Max all built Factories via FactoryManager @ 0x107CCB7D0
     void *factoryMgr = *(void **)(slide + kVA_FactoryMgrPtr);
     if (factoryMgr) {
-        FnGetFactoriesVec fnGetFacts = (FnGetFactoriesVec)(slide + kVA_GetFactoriesVec);
-        FnFreeStrVec      fnFreeVec  = (FnFreeStrVec)(slide + kVA_FreeStrVec);
-        CMFactoryStrVec fvec = fnGetFacts(factoryMgr);
+        FnFreeStrVec fnFreeVec = (FnFreeStrVec)(slide + kVA_FreeStrVec);
+        CMFactoryStrVec fvec;
+        CMCallGetFactoriesVec(factoryMgr, &fvec);
         if (fvec.beginPtr && fvec.endPtr && fvec.endPtr > fvec.beginPtr &&
             (uintptr_t)(fvec.endPtr - fvec.beginPtr) <= 200) {
             for (const CMCppString *it = fvec.beginPtr; it < fvec.endPtr; ++it) {
@@ -724,12 +796,16 @@ static inline void CMNativeMaxAllUpgradesOnGameThread(NSInteger *outFactories, N
                     memset(bonusObj, 0, sizeof(bonusObj));
                     memset(costBuf, 0, sizeof(costBuf));
                     fnCtor(bonusObj);
+                    fnCostCtor(costBuf);
                     fnGetF(upMgr, it, bonusObj, costBuf);
                     if (!fnHas(bonusObj)) break;
                     fnUpF(upMgr, it, bonusObj);
                     upgraded = YES;
                 }
                 if (upgraded) nFact++;
+            }
+            if (nFact > 0) {
+                fnPostF(upMgr, 0);
             }
         }
         CMFactoryStrVec *vp = &fvec;
@@ -746,7 +822,13 @@ static inline NSInteger CMNativeSpeedUpInFlightShipsOnGameThread(void) {
     uintptr_t slide = MainImageSlide();
     void *islandsMgr = *(void **)(slide + kVA_IslandsMgrPtr);
     if (!islandsMgr) return 0;
+    // Verify ships vector at [islandsMgr + 0] is non-empty before invoking ShipTimerChanged
+    uint8_t *const *sBeg = *(uint8_t *const *const *)islandsMgr;
+    uint8_t *const *sEnd = *((uint8_t *const *const *)islandsMgr + 1);
+    if (!sBeg || !sEnd || sEnd <= sBeg || (uintptr_t)(sEnd - sBeg) > 64) return 0;
+
     FnGetIslandsVec    fnGetIsls = (FnGetIslandsVec)(slide + kVA_GetIslandsVec);
+    FnIsHomeIsland     fnIsHome  = (FnIsHomeIsland)(slide + kVA_IsHomeIsland);
     FnShipTimerChanged fnSpeed   = (FnShipTimerChanged)(slide + kVA_ShipTimerChanged);
     const void *vecPtr = fnGetIsls(islandsMgr);
     if (!vecPtr) return 0;
@@ -756,7 +838,7 @@ static inline NSInteger CMNativeSpeedUpInFlightShipsOnGameThread(void) {
     NSInteger count = 0;
     for (uint8_t *const *it = beg; it < end; ++it) {
         uint8_t *isl = *it;
-        if (!isl) continue;
+        if (!isl || fnIsHome(isl)) continue;
         fnSpeed(islandsMgr, (const CMCppString *)(isl + 8), 0.01);
         count++;
     }
@@ -765,6 +847,9 @@ static inline NSInteger CMNativeSpeedUpInFlightShipsOnGameThread(void) {
 
 static inline NSInteger CMNativeMaxSeasonPassOnGameThread(void) {
     uintptr_t slide = MainImageSlide();
+    FnSPEnsureList fnEnsure = (FnSPEnsureList)(slide + kVA_SPEnsureList);
+    fnEnsure();
+
     uintptr_t listAddr = slide + kVA_ActiveSPList;
     uint8_t *const *arr = *(uint8_t *const *const *)(listAddr + 0);
     uint64_t count      = *(const uint64_t *)(listAddr + 8);
@@ -772,6 +857,7 @@ static inline NSInteger CMNativeMaxSeasonPassOnGameThread(void) {
 
     FnSPIsRunning      fnRun  = (FnSPIsRunning)(slide + kVA_SPIsRunning);
     FnSPActivateTicket fnAct  = (FnSPActivateTicket)(slide + kVA_SPActivateTicket);
+    FnSPAddPoints      fnAddP = (FnSPAddPoints)(slide + kVA_SPAddPoints);
     FnSPGetMaxPoints   fnMaxP = (FnSPGetMaxPoints)(slide + kVA_SPGetMaxPoints);
 
     NSInteger affected = 0;
@@ -782,20 +868,45 @@ static inline NSInteger CMNativeMaxSeasonPassOnGameThread(void) {
         uint8_t *spData = *(uint8_t **)(entry + 0x1E8);
         if (!spData) continue;
 
-        // 1. Natively activate Golden Ticket (sets [spData+0x320]=1 & writes save timestamp)
-        if (spData[0x320] == 0) {
-            fnAct(spData, true, false);
+        // Refcount/lock spData+0x58 using official vtable +0x48 / +0x50
+        uint8_t *lockObj = spData + 0x58;
+        uintptr_t *vtbl  = *(uintptr_t **)lockObj;
+        if (vtbl) {
+            intptr_t adj = (intptr_t)vtbl[0];
+            using FnRefOp = void (*)(void *);
+            FnRefOp fnLock   = (FnRefOp)vtbl[0x48 / 8];
+            FnRefOp fnUnlock = (FnRefOp)vtbl[0x50 / 8];
+            if (fnLock) fnLock(lockObj + adj);
+
+            // 1. Activate Golden Ticket cleanly (sendClanGift=false avoids clan crash & stealth broadcast)
+            if (spData[0x320] == 0) {
+                fnAct(spData, false, false);
+            }
+            // 2. Call official SeasonPassData::AddPoints (0x101FBB330) so rewards unlock & UI refreshes live!
+            int32_t maxPts = fnMaxP(spData + 0x2C8);
+            if (maxPts < 2000) maxPts = 5000;
+            uint32_t curPts = (*(uint32_t *)(spData + 0x310)) ^ (*(uint32_t *)(spData + 0x314));
+            int32_t targetPts = maxPts + 500;
+            if ((int32_t)curPts < targetPts) {
+                fnAddP(spData, targetPts - (int32_t)curPts);
+            }
+            affected++;
+
+            if (fnUnlock) fnUnlock(lockObj + adj);
         }
-        // 2. Push XOR-encoded pass points [spData+0x310] ^ [spData+0x314] past GetMaxPoints
-        int32_t maxPts = fnMaxP(spData + 0x2C8);
-        if (maxPts < 2000) maxPts = 5000;
-        uint32_t targetPts = (uint32_t)(maxPts + 1000);
-        uint32_t xorKey = *(uint32_t *)(spData + 0x314);
-        *(uint32_t *)(spData + 0x310) = targetPts ^ xorKey;
-        affected++;
     }
     if (affected > 0) CMMarkGameInfoDirty();
     return affected;
+}
+
+static inline BOOL CMNativeRefreshProfileUnlocksOnGameThread(void) {
+    uintptr_t slide = MainImageSlide();
+    void *prof = *(void *volatile *)(slide + kVA_ProfilePtrSlot);
+    if (!prof) return NO;
+    FnProfRefreshAll fnRef = (FnProfRefreshAll)(slide + kVA_ProfRefreshAll);
+    fnRef(prof);
+    CMMarkGameInfoDirty();
+    return YES;
 }
 
 static inline int32_t CMNativeLevelUpBatchOnGameThread(int32_t targetLevel, int32_t maxStepsThisFrame) {
@@ -1992,7 +2103,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     [panel addSubview:header];
 
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(14, 9, w - 92, 22)];
-    title.text = @"Township 41.0.0 v6.0 顶级黑科技";
+    title.text = @"Township 41.0.0 v6.1 全效防崩版";
     title.textColor = [UIColor whiteColor];
     title.font = [UIFont boldSystemFontOfSize:14.0];
     [header addSubview:title];
@@ -2048,7 +2159,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
         @{@"t": @"直升机订单金币 1000% (10倍)",   @"d": @"通行证黑科技：直升机金币收益直接x10",  @"i": @(kFlagHeliCoins10x),  @"hi": @3},
         @{@"t": @"黄金通行证解锁 & 全特权生效",   @"d": @"免费开黄金券+市场2倍商品/矿井/实验室", @"i": @(kFlagGoldenPass),    @"hi": @3},
         @{@"t": @"全皮肤解锁 (火车/船/机/港/镇)", @"d": @"全部限定/赛季皮肤直接拥有自由切换",    @"i": @(kFlagAllSkins),      @"hi": @3},
-        @{@"t": @"全头像框 / 彩色字体 / 徽章",    @"d": @"解锁全部黄金框、炫彩昵称与所有徽章",   @"i": @(kFlagAllProfile),    @"hi": @3},
+        @{@"t": @"全头像 / 头像框 / 彩色字体 / 徽章",@"d": @"原生写入解锁全部头像/金框/彩字/徽章", @"i": @(kFlagAllProfile),    @"hi": @3},
         @{@"t": @"无视余额 0 元购 / 免费秒加速",  @"d": @"开启自动联动0消耗，秒买秒加速不扣钱",    @"i": @(kFlagFreeShop),      @"hi": @2},
         @{@"t": @"三消无限步数 (绝不卡结算)",     @"d": @"走棋不扣剩余步数，通关正常结算奖励",    @"i": @(kFlagInfMoves),      @"hi": @2},
         @{@"t": @"三消局内道具无限免费",          @"d": @"锤子/手套/十字锤/大锤 0个也能无限点",   @"i": @(kFlagFreeBoosters),  @"hi": @2},
@@ -2344,7 +2455,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     toast.textColor = [UIColor colorWithRed:1.0 green:0.86 blue:0.40 alpha:1.0];
     toast.font = [UIFont monospacedSystemFontOfSize:10.5 weight:UIFontWeightMedium];
     toast.textAlignment = NSTextAlignmentCenter;
-    toast.text = @"v6.0 Ready | 99%全系加速 + 满级工厂火车海岛 + 通行证/全券/皮肤";
+    toast.text = @"v6.1 Ready | 0闪退全效: 99%全速/满级/通行证/全头像框";
     self.toastLabel = toast;
     [panel addSubview:toast];
 
@@ -2796,6 +2907,15 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
         } else {
             [self showToast:@"0元购已关 (恢复真实余额检查)"];
         }
+    } else if (sw.tag == kFlagAllProfile && sw.isOn) {
+        CMEnqueueOnGameThread(^{
+            BOOL refreshed = CMNativeRefreshProfileUnlocksOnGameThread();
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self showToast:refreshed ? @"全头像/头像框/彩字/徽章已立即原生解锁！" : @"全资料解锁已开 (打开个人资料页即全亮)"];
+            });
+        }, ^{
+            [self showToast:@"全资料解锁已开 (进城打开资料页即全亮)"];
+        });
     } else {
         [self showToast:[NSString stringWithFormat:@"Toggle #%ld -> %@", (long)sw.tag, sw.isOn ? @"ON" : @"OFF"]];
     }
@@ -3067,10 +3187,12 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
         CMNativeApplyMaterialOnGameThread("couponsCounter", 1000, NO);
         // 4. 全仓库真实材料/矿具/建材/扩地 +1000 (动态真表)
         NSInteger nMats = CMNativeAddAllEngineMaterialsOnGameThread(1000);
-        // 5. 金属锭 + 消消乐全套道具各 +1000
+        // 5. 金属锭 + 消消乐全套11种道具各 +1000
         static const char *kExtras[] = {
             "BronzeBullionCounter", "SilverBullionCounter", "GoldBullionCounter", "PlatinumBullionCounter",
             "m3_boosts_HammerBonus", "m3_boosts_Glove", "m3_boosts_HammerCross", "m3_boosts_MalletBooster",
+            "m3_boosts_HorizontalLineBooster", "m3_boosts_VerticalLineBooster",
+            "m3_boosts_ReshuffleBooster", "m3_boosts_FishMultiplier",
             "m3_boosts_rocket", "m3_boosts_bomb", "m3_boosts_lightning",
             "m1", "m2", "m3", "pick", "axe", "TNT", "Dynamite",
             "nailMat", "hammerMat", "paintRedMat", "Brick", "Glass", "Plita",
@@ -3079,13 +3201,15 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
         for (size_t i = 0; i < sizeof(kExtras)/sizeof(kExtras[0]); i++) {
             CMNativeApplyMaterialOnGameThread(kExtras[i], 1000, NO);
         }
-        // 6. 40工厂 + 3火车 + 4海岛全满级 + 在途船只秒返航
+        // 6. 40工厂 + 3火车 + 4海岛全满级 + 在途船只秒返航 (已修CostBufCtor/skip home)
         NSInteger nF = 0, nT = 0, nI = 0;
         CMNativeMaxAllUpgradesOnGameThread(&nF, &nT, &nI);
         CMNativeSpeedUpInFlightShipsOnGameThread();
-        // 7. 当前赛季通行证激活黄金券 + 满级
+        // 7. 当前赛季通行证激活黄金券 + 原生AddPoints拉满全奖
         NSInteger nSP = CMNativeMaxSeasonPassOnGameThread();
-        // 8. 深度洗白 + UI 刷新
+        // 8. 原生刷新解锁全头像/头像框/彩字/徽章
+        CMNativeRefreshProfileUnlocksOnGameThread();
+        // 9. 深度洗白 + UI 刷新
         CMDeepSanitizeCheaterSave();
         CMNotifyMaterialUIUpdate();
 
@@ -3266,7 +3390,9 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     CMEnqueueOnGameThread(^{
         NSArray<NSString *> *keys = @[
             @"m3_boosts_HammerBonus", @"m3_boosts_Glove", @"m3_boosts_HammerCross",
-            @"m3_boosts_MalletBooster", @"m3_boosts_rocket", @"m3_boosts_bomb", @"m3_boosts_lightning"
+            @"m3_boosts_MalletBooster", @"m3_boosts_HorizontalLineBooster",
+            @"m3_boosts_VerticalLineBooster", @"m3_boosts_ReshuffleBooster",
+            @"m3_boosts_FishMultiplier", @"m3_boosts_rocket", @"m3_boosts_bomb", @"m3_boosts_lightning"
         ];
         for (NSString *k in keys) {
             CMNativeApplyMaterialOnGameThread(k.UTF8String, 1000, NO);
@@ -3275,7 +3401,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
         CMNativeApplyGenericKeyOnGameThread("match3LifeCounter", 100, NO);
         CMNotifyMaterialUIUpdate();
         dispatch_async(dispatch_get_main_queue(), ^{
-            [self showToast:@"消消乐全套道具各 +1000 & 探险能量+1000 / 体力+100 OK"];
+            [self showToast:@"消消乐全套11种道具各 +1000 & 探险能量+1000 / 体力+100 OK"];
         });
     }, ^{
         [self showToast:@"请先进入主城镇界面后再发放消消乐道具"];
