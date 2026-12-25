@@ -13,7 +13,8 @@ CFLAGS = -arch arm64 \
          -framework UIKit \
          -framework Foundation \
          -framework CoreGraphics \
-         -framework QuartzCore
+         -framework QuartzCore \
+         -framework Security
 
 all: $(TARGET_DYLIB)
 

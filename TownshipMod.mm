@@ -1,18 +1,25 @@
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
+#import <Security/Security.h>
+#import <objc/runtime.h>
+#import <dlfcn.h>
 #import <mach-o/dyld.h>
 #import <mach-o/loader.h>
 #import <stdint.h>
 #import <string.h>
+#import <unistd.h>
 
 // ============================================================================
 // Township (梦想城镇) v41.0.0 (com.playrix.township-ios)
-// All-in-One Ultra Anti-Ban Floating Mod Menu (v5.0)
+// All-in-One Ultra Anti-Ban & Multi-Slot Save Manager Floating Menu (v5.1)
 // Stealth Dylib Name: libCoreMetrics.dylib
 //
 // Target Mach-O: Payload/t.app/t (arm64, base 0x100000000)
 //   GameInfo::Instance()                  : 0x107CE5958
 //   GameInfo::Instance() + 0x40 (DataMap) : 0x107CE5998
+//   GameInfo::isLoaded offset             : +0x98D (uint8_t)
+//   GameInfo::disallowSave offset         : +0x6D5 (uint8_t)
+//   GameInfo::SaveGame(gameInfo, params)  : 0x1033E48F4
 //   DataMap::GetInt(map, key, defaultVal) : 0x1020B225C
 //   DataMap::SetInt(map, key, value)      : 0x1020B2ECC
 //   DataMap::SetBool(map, key, value)     : 0x1020B3014
@@ -25,6 +32,7 @@
 
 static constexpr uintptr_t kVA_GameInfo        = 0x107CE5958ULL;
 static constexpr uintptr_t kVA_GameInfoMap     = 0x107CE5998ULL;
+static constexpr uintptr_t kVA_SaveGame        = 0x1033E48F4ULL;
 static constexpr uintptr_t kVA_GetInt          = 0x1020B225CULL;
 static constexpr uintptr_t kVA_SetInt          = 0x1020B2ECCULL;
 static constexpr uintptr_t kVA_SetBool         = 0x1020B3014ULL;
@@ -61,6 +69,7 @@ using FnSetBool         = void (*)(void *map, const char *key, bool value);
 using FnRemoveKey       = void (*)(void *map, const char *key);
 using FnGetLevel        = int32_t (*)(void *gameInfo);
 using FnUpdateCashGHash = void (*)(int32_t cash);
+using FnSaveGame        = void (*)(void *gameInfo, uint64_t params);
 
 static inline uintptr_t MainImageSlide(void) {
     static uintptr_t slide = 0;
@@ -89,6 +98,24 @@ static inline void *GameInfoPtr(void) {
 
 static inline void *GameInfoMapPtr(void) {
     return (void *)(MainImageSlide() + kVA_GameInfoMap);
+}
+
+static inline BOOL CMIsGameLoaded(void) {
+    uint8_t *gi = (uint8_t *)GameInfoPtr();
+    return gi && gi[0x98D] != 0;
+}
+
+static inline void CMForceNativeSave(void) {
+    uint8_t *gi = (uint8_t *)GameInfoPtr();
+    if (!gi) return;
+    uint8_t isLoaded = gi[0x98D];
+    uint8_t disallow = gi[0x6D5];
+    if (isLoaded != 0 && disallow == 0) {
+        FnSaveGame fn = (FnSaveGame)(MainImageSlide() + kVA_SaveGame);
+        fn(gi, 1ULL);
+    }
+    [[NSUserDefaults standardUserDefaults] synchronize];
+    CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication);
 }
 
 static inline int64_t CMGetInt(const char *key) {
@@ -167,13 +194,11 @@ static inline void CMRebalanceCashLedger(int64_t cashNow) {
 }
 
 static inline void CMDeepSanitizeCheaterSave(void) {
-    // 1. Zero global in-memory cheater flags (0x107C6B548..0x107C6B54A)
     volatile uint8_t *cf = (volatile uint8_t *)(MainImageSlide() + kVA_CheaterFlags);
     cf[0] = 0;
     cf[1] = 0;
     cf[2] = 0;
 
-    // 2. Remove all 29 verified Playrix AntiCheat / CCSecret / CWv2 / Ban DataMap keys
     static const char *kDirtyKeys[] = {
         "CCSecret", "CCSecretB", "CCSecretC", "CCSecretI", "CCSecretM",
         "CCSecretV", "CCSecretX", "CCSecretRF", "CCSecretInstall", "CCSecretApps",
@@ -189,10 +214,7 @@ static inline void CMDeepSanitizeCheaterSave(void) {
         CMRemoveKey(kDirtyKeys[i]);
     }
 
-    // 3. Mark official clean cloud flag
     CMSetBool("NotCheaterCloud", true);
-
-    // 4. Rebalance cash ledger, re-sign GHash, and re-sign all 7 XOR shadow keys
     CMRebalanceCashLedger(CMGetInt("moneyCash"));
     CMSyncAllShadows();
 }
@@ -214,6 +236,857 @@ static inline int64_t CMApplyValue(const char *key, int64_t amount, BOOL setMode
 }
 
 // ============================================================================
+// Multi-Slot Save Manager & Per-Slot Identity Isolation (v5.1)
+//
+// Storage root (completely isolated from game Documents/AppSupport/Prefs/Caches):
+//   <AppContainer>/Library/CMProfiles/
+//     ├── manifest.plist          (activeSlotId, slots metadata, settings)
+//     ├── mod_prefs.plist         (16 mod toggle bytes, persists across slot switch)
+//     ├── pending.plist           (two-phase next-launch atomic transaction)
+//     └── slots/<slotId>/
+//           ├── Documents/        (full mirror: GameInfo.xml, .bak, M3GameInfo.db, ...)
+//           ├── AppSupport/       (mirror excluding large read-only Updates/Assets)
+//           ├── Preferences/      (full mirror of Library/Preferences/*.plist)
+//           ├── userdefaults.plist(cfprefsd persistent domain backup)
+//           ├── Caches/           (account/db/small caches; skips >25MB CDN packs)
+//           └── keychain.plist    (sanitized private Keychain items)
+// ============================================================================
+
+static NSString *gActiveVirtualIDFV = nil;
+static BOOL      gActiveIsolateGC   = NO;
+
+static IMP gOrigIDFVIMP = NULL;
+static NSUUID *CM_Swizzled_identifierForVendor(id self, SEL _cmd) {
+    if (gActiveVirtualIDFV.length > 0) {
+        NSUUID *u = [[NSUUID alloc] initWithUUIDString:gActiveVirtualIDFV];
+        if (u) return u;
+    }
+    if (gOrigIDFVIMP) {
+        return ((NSUUID *(*)(id, SEL))gOrigIDFVIMP)(self, _cmd);
+    }
+    return nil;
+}
+
+static IMP gOrigGCIsAuthIMP = NULL;
+static BOOL CM_Swizzled_GC_isAuthenticated(id self, SEL _cmd) {
+    if (gActiveIsolateGC) return NO;
+    if (gOrigGCIsAuthIMP) {
+        return ((BOOL (*)(id, SEL))gOrigGCIsAuthIMP)(self, _cmd);
+    }
+    return NO;
+}
+
+static IMP gOrigGCSetAuthHandlerIMP = NULL;
+static void CM_Swizzled_GC_setAuthenticateHandler(id self, SEL _cmd, id handler) {
+    if (gActiveIsolateGC) {
+        if (handler) {
+            void (^blk)(UIViewController *, NSError *) = (void (^)(UIViewController *, NSError *))handler;
+            NSError *err = [NSError errorWithDomain:@"GKErrorDomain" code:2 userInfo:nil];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                blk(nil, err);
+            });
+        }
+        return;
+    }
+    if (gOrigGCSetAuthHandlerIMP) {
+        ((void (*)(id, SEL, id))gOrigGCSetAuthHandlerIMP)(self, _cmd, handler);
+    }
+}
+
+static void CMInstallIdentityHooks(NSString *virtualIDFV, BOOL isolateGC) {
+    gActiveVirtualIDFV = (virtualIDFV.length > 0) ? [virtualIDFV copy] : nil;
+    gActiveIsolateGC   = isolateGC;
+
+    static dispatch_once_t idfvOnce;
+    dispatch_once(&idfvOnce, ^{
+        Method m = class_getInstanceMethod([UIDevice class], @selector(identifierForVendor));
+        if (m) {
+            gOrigIDFVIMP = method_setImplementation(m, (IMP)CM_Swizzled_identifierForVendor);
+        }
+    });
+
+    if (isolateGC) {
+        static dispatch_once_t gcOnce;
+        dispatch_once(&gcOnce, ^{
+            Class gkCls = NSClassFromString(@"GKLocalPlayer");
+            if (!gkCls) {
+                dlopen("/System/Library/Frameworks/GameKit.framework/GameKit", RTLD_LAZY);
+                gkCls = NSClassFromString(@"GKLocalPlayer");
+            }
+            if (gkCls) {
+                Method mAuth = class_getInstanceMethod(gkCls, NSSelectorFromString(@"isAuthenticated"));
+                if (mAuth) {
+                    gOrigGCIsAuthIMP = method_setImplementation(mAuth, (IMP)CM_Swizzled_GC_isAuthenticated);
+                }
+                Method mSetH = class_getInstanceMethod(gkCls, NSSelectorFromString(@"setAuthenticateHandler:"));
+                if (mSetH) {
+                    gOrigGCSetAuthHandlerIMP = method_setImplementation(mSetH, (IMP)CM_Swizzled_GC_setAuthenticateHandler);
+                }
+            }
+        });
+    }
+}
+
+@interface CMProfileManager : NSObject
++ (instancetype)shared;
+- (NSString *)profilesRootDir;
+- (NSString *)modPrefsPath;
+- (void)bootstrapAndCommitPendingOnLaunch;
+- (NSMutableDictionary *)loadManifest;
+- (void)saveManifest:(NSDictionary *)manifest;
+- (NSString *)activeSlotId;
+- (NSDictionary *)activeSlotDict;
+- (NSArray<NSDictionary *> *)allSlots;
+- (BOOL)defaultIsolateGC;
+- (void)setDefaultIsolateGC:(BOOL)val;
+- (void)updateActiveSlotStatsWithLevel:(int32_t)lvl coins:(int64_t)coins cash:(int64_t)cash;
+- (BOOL)backupCurrentLiveStateToSlot:(NSString *)slotId;
+- (BOOL)scheduleNewGameWithName:(NSString *)name isolateGC:(BOOL)isolateGC;
+- (BOOL)scheduleSwitchToSlot:(NSString *)targetSlotId;
+- (BOOL)scheduleCloneCurrentWithName:(NSString *)name isolateGC:(BOOL)isolateGC;
+- (BOOL)renameSlot:(NSString *)slotId toName:(NSString *)newName;
+- (BOOL)toggleIsolateGCForSlot:(NSString *)slotId;
+- (BOOL)deleteSlot:(NSString *)slotId;
+@end
+
+@implementation CMProfileManager
+
++ (instancetype)shared {
+    static CMProfileManager *inst = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        inst = [[CMProfileManager alloc] init];
+    });
+    return inst;
+}
+
+- (NSString *)homeDir {
+    return NSHomeDirectory();
+}
+
+- (NSString *)documentsDir {
+    return [[self homeDir] stringByAppendingPathComponent:@"Documents"];
+}
+
+- (NSString *)libraryDir {
+    return [[self homeDir] stringByAppendingPathComponent:@"Library"];
+}
+
+- (NSString *)appSupportDir {
+    return [[self libraryDir] stringByAppendingPathComponent:@"Application Support"];
+}
+
+- (NSString *)preferencesDir {
+    return [[self libraryDir] stringByAppendingPathComponent:@"Preferences"];
+}
+
+- (NSString *)cachesDir {
+    return [[self libraryDir] stringByAppendingPathComponent:@"Caches"];
+}
+
+- (NSString *)tmpDir {
+    return [[self homeDir] stringByAppendingPathComponent:@"tmp"];
+}
+
+- (NSString *)profilesRootDir {
+    NSString *dir = [[self libraryDir] stringByAppendingPathComponent:@"CMProfiles"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir
+                              withIntermediateDirectories:YES
+                                               attributes:nil
+                                                    error:nil];
+    return dir;
+}
+
+- (NSString *)slotsRootDir {
+    NSString *dir = [[self profilesRootDir] stringByAppendingPathComponent:@"slots"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir
+                              withIntermediateDirectories:YES
+                                               attributes:nil
+                                                    error:nil];
+    return dir;
+}
+
+- (NSString *)slotDirForId:(NSString *)slotId {
+    return [[self slotsRootDir] stringByAppendingPathComponent:slotId];
+}
+
+- (NSString *)manifestPath {
+    return [[self profilesRootDir] stringByAppendingPathComponent:@"manifest.plist"];
+}
+
+- (NSString *)pendingPath {
+    return [[self profilesRootDir] stringByAppendingPathComponent:@"pending.plist"];
+}
+
+- (NSString *)modPrefsPath {
+    return [[self profilesRootDir] stringByAppendingPathComponent:@"mod_prefs.plist"];
+}
+
+- (BOOL)writePlist:(id)obj toPath:(NSString *)path {
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:obj
+                                                              format:NSPropertyListBinaryFormat_v1_0
+                                                             options:0
+                                                               error:nil];
+    if (!data) return NO;
+    return [data writeToFile:path atomically:YES];
+}
+
+- (id)readPlistAtPath:(NSString *)path {
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    if (!data) return nil;
+    return [NSPropertyListSerialization propertyListWithData:data
+                                                     options:NSPropertyListMutableContainersAndLeaves
+                                                      format:NULL
+                                                       error:nil];
+}
+
+- (NSMutableDictionary *)loadManifest {
+    NSMutableDictionary *m = [self readPlistAtPath:[self manifestPath]];
+    if (![m isKindOfClass:[NSMutableDictionary class]]) {
+        m = [NSMutableDictionary dictionary];
+    }
+    NSMutableArray *slots = [m[@"slots"] isKindOfClass:[NSMutableArray class]]
+        ? m[@"slots"]
+        : [NSMutableArray array];
+    if (slots.count == 0) {
+        NSMutableDictionary *mainSlot = [@{
+            @"id": @"slot_main",
+            @"name": @"原进度 (主存档)",
+            @"isMain": @YES,
+            @"virtualIDFV": @"",
+            @"isolateGC": @NO,
+            @"level": @0,
+            @"coins": @0,
+            @"cash": @0,
+            @"updatedAt": @([[NSDate date] timeIntervalSince1970]),
+        } mutableCopy];
+        [slots addObject:mainSlot];
+        m[@"slots"] = slots;
+        m[@"activeSlotId"] = @"slot_main";
+        m[@"nextSeq"] = @2;
+        m[@"defaultIsolateGC"] = @YES;
+        [self saveManifest:m];
+    } else {
+        m[@"slots"] = slots;
+        if (![m[@"activeSlotId"] isKindOfClass:[NSString class]]) {
+            m[@"activeSlotId"] = slots.firstObject[@"id"];
+        }
+        if (!m[@"nextSeq"]) m[@"nextSeq"] = @(slots.count + 1);
+        if (!m[@"defaultIsolateGC"]) m[@"defaultIsolateGC"] = @YES;
+    }
+    return m;
+}
+
+- (void)saveManifest:(NSDictionary *)manifest {
+    [self writePlist:manifest toPath:[self manifestPath]];
+}
+
+- (NSString *)activeSlotId {
+    return [self loadManifest][@"activeSlotId"] ?: @"slot_main";
+}
+
+- (NSDictionary *)activeSlotDict {
+    NSMutableDictionary *m = [self loadManifest];
+    NSString *aid = m[@"activeSlotId"];
+    for (NSDictionary *s in m[@"slots"]) {
+        if ([s[@"id"] isEqualToString:aid]) return s;
+    }
+    return [m[@"slots"] firstObject];
+}
+
+- (NSArray<NSDictionary *> *)allSlots {
+    return [self loadManifest][@"slots"] ?: @[];
+}
+
+- (BOOL)defaultIsolateGC {
+    NSNumber *v = [self loadManifest][@"defaultIsolateGC"];
+    return v ? [v boolValue] : YES;
+}
+
+- (void)setDefaultIsolateGC:(BOOL)val {
+    NSMutableDictionary *m = [self loadManifest];
+    m[@"defaultIsolateGC"] = @(val);
+    [self saveManifest:m];
+}
+
+- (void)updateActiveSlotStatsWithLevel:(int32_t)lvl coins:(int64_t)coins cash:(int64_t)cash {
+    NSMutableDictionary *m = [self loadManifest];
+    NSString *aid = m[@"activeSlotId"];
+    for (NSMutableDictionary *s in m[@"slots"]) {
+        if ([s[@"id"] isEqualToString:aid]) {
+            if (lvl > 0) s[@"level"] = @(lvl);
+            s[@"coins"] = @(coins);
+            s[@"cash"]  = @(cash);
+            s[@"updatedAt"] = @([[NSDate date] timeIntervalSince1970]);
+            break;
+        }
+    }
+    [self saveManifest:m];
+}
+
+// ================= Directory & Size Helpers =================
+
+- (NSSet<NSString *> *)preservedAppSupportNames {
+    return [NSSet setWithArray:@[
+        @"Updates",
+        @"Downloads",
+        @"Assets",
+        @"Content",
+        @"com.apple.opengl",
+        @"CrashReporter",
+    ]];
+}
+
+- (NSSet<NSString *> *)preservedCacheNames {
+    return [NSSet setWithArray:@[
+        @"Snapshots",
+        @"com.apple.nsurlsessiond",
+        @"com.apple.dyld",
+        @"com.apple.Metal",
+        @"com.apple.opengl",
+    ]];
+}
+
+- (uint64_t)sizeOfPath:(NSString *)path limit:(uint64_t)limit {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    BOOL isDir = NO;
+    if (![fm fileExistsAtPath:path isDirectory:&isDir]) return 0;
+    if (!isDir) {
+        NSDictionary *attr = [fm attributesOfItemAtPath:path error:nil];
+        return [attr fileSize];
+    }
+    uint64_t total = 0;
+    NSDirectoryEnumerator *en = [fm enumeratorAtPath:path];
+    NSString *rel = nil;
+    while ((rel = [en nextObject]) != nil) {
+        NSString *full = [path stringByAppendingPathComponent:rel];
+        NSDictionary *attr = [fm attributesOfItemAtPath:full error:nil];
+        if ([attr[NSFileType] isEqualToString:NSFileTypeRegular]) {
+            total += [attr fileSize];
+            if (total > limit) return total;
+        }
+    }
+    return total;
+}
+
+- (void)copyContentsOfDir:(NSString *)srcDir
+                    toDir:(NSString *)dstDir
+                 skipNames:(NSSet<NSString *> *)skipNames
+           maxItemBytes:(uint64_t)maxItemBytes {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (![fm fileExistsAtPath:srcDir]) return;
+    [fm createDirectoryAtPath:dstDir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:srcDir error:nil];
+    for (NSString *name in items) {
+        if ([name isEqualToString:@".DS_Store"]) continue;
+        if (skipNames && [skipNames containsObject:name]) continue;
+        NSString *src = [srcDir stringByAppendingPathComponent:name];
+        if (maxItemBytes > 0 && [self sizeOfPath:src limit:maxItemBytes] > maxItemBytes) {
+            continue;
+        }
+        NSString *dst = [dstDir stringByAppendingPathComponent:name];
+        [fm removeItemAtPath:dst error:nil];
+        [fm copyItemAtPath:src toPath:dst error:nil];
+    }
+}
+
+- (void)clearContentsOfDir:(NSString *)dir
+                 skipNames:(NSSet<NSString *> *)skipNames
+              maxItemBytes:(uint64_t)maxItemBytes {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (![fm fileExistsAtPath:dir]) return;
+    NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:dir error:nil];
+    for (NSString *name in items) {
+        if (skipNames && [skipNames containsObject:name]) continue;
+        NSString *full = [dir stringByAppendingPathComponent:name];
+        if (maxItemBytes > 0 && [self sizeOfPath:full limit:maxItemBytes] > maxItemBytes) {
+            continue;
+        }
+        [fm removeItemAtPath:full error:nil];
+    }
+}
+
+// ================= Keychain Snapshot / Clear / Restore =================
+
+- (NSArray *)allSecClasses {
+    return @[
+        (__bridge id)kSecClassGenericPassword,
+        (__bridge id)kSecClassInternetPassword,
+        (__bridge id)kSecClassKey,
+        (__bridge id)kSecClassCertificate,
+        (__bridge id)kSecClassIdentity,
+    ];
+}
+
+- (NSSet *)allowedKeychainExportKeys {
+    return [NSSet setWithArray:@[
+        (__bridge id)kSecClass,
+        (__bridge id)kSecValueData,
+        (__bridge id)kSecAttrAccessible,
+        (__bridge id)kSecAttrLabel,
+        (__bridge id)kSecAttrDescription,
+        (__bridge id)kSecAttrComment,
+        (__bridge id)kSecAttrSynchronizable,
+        (__bridge id)kSecAttrService,
+        (__bridge id)kSecAttrAccount,
+        (__bridge id)kSecAttrGeneric,
+        (__bridge id)kSecAttrServer,
+        (__bridge id)kSecAttrProtocol,
+        (__bridge id)kSecAttrPort,
+        (__bridge id)kSecAttrPath,
+        (__bridge id)kSecAttrAuthenticationType,
+        (__bridge id)kSecAttrSecurityDomain,
+        (__bridge id)kSecAttrApplicationTag,
+        (__bridge id)kSecAttrApplicationLabel,
+        (__bridge id)kSecAttrKeyClass,
+        (__bridge id)kSecAttrKeyType,
+        (__bridge id)kSecAttrKeySizeInBits,
+        (__bridge id)kSecAttrEffectiveKeySize,
+        (__bridge id)kSecAttrCanEncrypt,
+        (__bridge id)kSecAttrCanDecrypt,
+        (__bridge id)kSecAttrCanDerive,
+        (__bridge id)kSecAttrCanSign,
+        (__bridge id)kSecAttrCanVerify,
+        (__bridge id)kSecAttrCanWrap,
+        (__bridge id)kSecAttrCanUnwrap,
+    ]];
+}
+
+- (BOOL)isPlistSafeValue:(id)v {
+    return [v isKindOfClass:[NSString class]] ||
+           [v isKindOfClass:[NSData class]] ||
+           [v isKindOfClass:[NSNumber class]] ||
+           [v isKindOfClass:[NSDate class]];
+}
+
+- (NSArray<NSDictionary *> *)exportKeychainItems {
+    NSMutableArray<NSDictionary *> *exported = [NSMutableArray array];
+    NSSet *allowed = [self allowedKeychainExportKeys];
+    for (id secClass in [self allSecClasses]) {
+        NSDictionary *query = @{
+            (__bridge id)kSecClass: secClass,
+            (__bridge id)kSecReturnAttributes: @YES,
+            (__bridge id)kSecReturnData: @YES,
+            (__bridge id)kSecMatchLimit: (__bridge id)kSecMatchLimitAll,
+            (__bridge id)kSecAttrSynchronizable: (__bridge id)kSecAttrSynchronizableAny,
+        };
+        CFTypeRef result = NULL;
+        OSStatus st = SecItemCopyMatching((__bridge CFDictionaryRef)query, &result);
+        if (st == errSecSuccess && result) {
+            NSArray *items = CFBridgingRelease(result);
+            if ([items isKindOfClass:[NSArray class]]) {
+                for (NSDictionary *raw in items) {
+                    if (![raw isKindOfClass:[NSDictionary class]]) continue;
+                    NSMutableDictionary *clean = [NSMutableDictionary dictionary];
+                    clean[(__bridge id)kSecClass] = secClass;
+                    for (id k in raw) {
+                        if ([allowed containsObject:k]) {
+                            id v = raw[k];
+                            if ([self isPlistSafeValue:v]) {
+                                clean[k] = v;
+                            }
+                        }
+                    }
+                    if (clean.count > 1) {
+                        [exported addObject:clean];
+                    }
+                }
+            }
+        } else if (result) {
+            CFRelease(result);
+        }
+    }
+    return exported;
+}
+
+- (void)clearKeychain {
+    for (id secClass in [self allSecClasses]) {
+        NSDictionary *qLocal = @{ (__bridge id)kSecClass: secClass };
+        SecItemDelete((__bridge CFDictionaryRef)qLocal);
+        NSDictionary *qAny = @{
+            (__bridge id)kSecClass: secClass,
+            (__bridge id)kSecAttrSynchronizable: (__bridge id)kSecAttrSynchronizableAny,
+        };
+        SecItemDelete((__bridge CFDictionaryRef)qAny);
+    }
+}
+
+- (void)restoreKeychainItems:(NSArray<NSDictionary *> *)items {
+    if (![items isKindOfClass:[NSArray class]]) return;
+    for (NSDictionary *item in items) {
+        if (![item isKindOfClass:[NSDictionary class]]) continue;
+        NSMutableDictionary *addDict = [item mutableCopy];
+        [addDict removeObjectForKey:(__bridge id)kSecAttrAccessGroup];
+        OSStatus st = SecItemAdd((__bridge CFDictionaryRef)addDict, NULL);
+        if (st == errSecDuplicateItem) {
+            NSMutableDictionary *delQ = [addDict mutableCopy];
+            [delQ removeObjectForKey:(__bridge id)kSecValueData];
+            [delQ removeObjectForKey:(__bridge id)kSecAttrAccessible];
+            SecItemDelete((__bridge CFDictionaryRef)delQ);
+            st = SecItemAdd((__bridge CFDictionaryRef)addDict, NULL);
+        }
+        if (st != errSecSuccess && addDict[(__bridge id)kSecAttrSynchronizable]) {
+            [addDict removeObjectForKey:(__bridge id)kSecAttrSynchronizable];
+            SecItemAdd((__bridge CFDictionaryRef)addDict, NULL);
+        }
+    }
+}
+
+// ================= Full Sandbox Snapshot / Clear / Restore =================
+
+- (BOOL)backupLiveSandboxToSlot:(NSString *)slotId {
+    if (slotId.length == 0) return NO;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *finalDir   = [self slotDirForId:slotId];
+    NSString *stagingDir = [finalDir stringByAppendingString:@".staging"];
+    [fm removeItemAtPath:stagingDir error:nil];
+    if (![fm createDirectoryAtPath:stagingDir withIntermediateDirectories:YES attributes:nil error:nil]) {
+        return NO;
+    }
+
+    // Flush cfprefsd before copying Preferences
+    [[NSUserDefaults standardUserDefaults] synchronize];
+    CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication);
+
+    // 1. Documents (full mirror: GameInfo.xml, GameInfo.bak, M3GameInfo.db, ...)
+    [self copyContentsOfDir:[self documentsDir]
+                      toDir:[stagingDir stringByAppendingPathComponent:@"Documents"]
+                  skipNames:nil
+               maxItemBytes:0];
+
+    // 2. Application Support (preserve read-only Updates / Assets so zero re-download)
+    [self copyContentsOfDir:[self appSupportDir]
+                      toDir:[stagingDir stringByAppendingPathComponent:@"AppSupport"]
+                  skipNames:[self preservedAppSupportNames]
+               maxItemBytes:0];
+
+    // 3. Preferences (.plist files + live cfprefsd persistent domain)
+    [self copyContentsOfDir:[self preferencesDir]
+                      toDir:[stagingDir stringByAppendingPathComponent:@"Preferences"]
+                  skipNames:nil
+               maxItemBytes:0];
+    NSString *bundleId = [[NSBundle mainBundle] bundleIdentifier];
+    if (bundleId.length > 0) {
+        NSDictionary *dom = [[NSUserDefaults standardUserDefaults] persistentDomainForName:bundleId];
+        if (dom) {
+            [self writePlist:dom toPath:[stagingDir stringByAppendingPathComponent:@"userdefaults.plist"]];
+        }
+    }
+
+    // 4. Caches (account/session/db files; skip huge >25MB CDN packs & system dirs)
+    [self copyContentsOfDir:[self cachesDir]
+                      toDir:[stagingDir stringByAppendingPathComponent:@"Caches"]
+                  skipNames:[self preservedCacheNames]
+               maxItemBytes:(25ULL * 1024ULL * 1024ULL)];
+
+    // 5. Keychain
+    NSArray<NSDictionary *> *kc = [self exportKeychainItems];
+    [self writePlist:kc toPath:[stagingDir stringByAppendingPathComponent:@"keychain.plist"]];
+
+    // Atomic swap staging -> final
+    NSString *backupOld = [finalDir stringByAppendingString:@".prev"];
+    [fm removeItemAtPath:backupOld error:nil];
+    BOOL hadFinal = [fm fileExistsAtPath:finalDir];
+    if (hadFinal) {
+        [fm moveItemAtPath:finalDir toPath:backupOld error:nil];
+    }
+    NSError *mvErr = nil;
+    BOOL ok = [fm moveItemAtPath:stagingDir toPath:finalDir error:&mvErr];
+    if (ok) {
+        if (hadFinal) [fm removeItemAtPath:backupOld error:nil];
+    } else if (hadFinal) {
+        [fm moveItemAtPath:backupOld toPath:finalDir error:nil];
+    }
+    return ok;
+}
+
+- (void)wipeLiveSandboxForFreshState {
+    NSString *bundleId = [[NSBundle mainBundle] bundleIdentifier];
+    if (bundleId.length > 0) {
+        [[NSUserDefaults standardUserDefaults] removePersistentDomainForName:bundleId];
+        [[NSUserDefaults standardUserDefaults] synchronize];
+    }
+    CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication);
+
+    [self clearContentsOfDir:[self documentsDir] skipNames:nil maxItemBytes:0];
+    [self clearContentsOfDir:[self appSupportDir] skipNames:[self preservedAppSupportNames] maxItemBytes:0];
+    [self clearContentsOfDir:[self preferencesDir] skipNames:nil maxItemBytes:0];
+    [self clearContentsOfDir:[self cachesDir] skipNames:[self preservedCacheNames] maxItemBytes:(25ULL * 1024ULL * 1024ULL)];
+    [self clearContentsOfDir:[self tmpDir] skipNames:nil maxItemBytes:0];
+    [self clearKeychain];
+
+    if (bundleId.length > 0) {
+        [[NSUserDefaults standardUserDefaults] removePersistentDomainForName:bundleId];
+        [[NSUserDefaults standardUserDefaults] synchronize];
+    }
+    CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication);
+}
+
+- (void)restoreSlotToLiveSandbox:(NSString *)slotId {
+    NSString *slotDir = [self slotDirForId:slotId];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (![fm fileExistsAtPath:slotDir]) return;
+
+    [self copyContentsOfDir:[slotDir stringByAppendingPathComponent:@"Documents"]
+                      toDir:[self documentsDir]
+                  skipNames:nil
+               maxItemBytes:0];
+    [self copyContentsOfDir:[slotDir stringByAppendingPathComponent:@"AppSupport"]
+                      toDir:[self appSupportDir]
+                  skipNames:[self preservedAppSupportNames]
+               maxItemBytes:0];
+    [self copyContentsOfDir:[slotDir stringByAppendingPathComponent:@"Preferences"]
+                      toDir:[self preferencesDir]
+                  skipNames:nil
+               maxItemBytes:0];
+    [self copyContentsOfDir:[slotDir stringByAppendingPathComponent:@"Caches"]
+                      toDir:[self cachesDir]
+                  skipNames:[self preservedCacheNames]
+               maxItemBytes:0];
+
+    // Push restored NSUserDefaults domain directly into cfprefsd memory
+    NSString *bundleId = [[NSBundle mainBundle] bundleIdentifier];
+    if (bundleId.length > 0) {
+        NSDictionary *dom = [self readPlistAtPath:[slotDir stringByAppendingPathComponent:@"userdefaults.plist"]];
+        if (![dom isKindOfClass:[NSDictionary class]]) {
+            NSString *plistFile = [[self preferencesDir] stringByAppendingPathComponent:
+                                   [bundleId stringByAppendingString:@".plist"]];
+            dom = [NSDictionary dictionaryWithContentsOfFile:plistFile];
+        }
+        if ([dom isKindOfClass:[NSDictionary class]]) {
+            [[NSUserDefaults standardUserDefaults] setPersistentDomain:dom forName:bundleId];
+            [[NSUserDefaults standardUserDefaults] synchronize];
+            CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication);
+        }
+    }
+
+    NSArray *kc = [self readPlistAtPath:[slotDir stringByAppendingPathComponent:@"keychain.plist"]];
+    if ([kc isKindOfClass:[NSArray class]]) {
+        [self restoreKeychainItems:kc];
+    }
+}
+
+// ================= Constructor-Time Atomic Transaction Commit =================
+
+- (void)bootstrapAndCommitPendingOnLaunch {
+    [self profilesRootDir];
+    NSMutableDictionary *manifest = [self loadManifest];
+
+    NSDictionary *pending = [self readPlistAtPath:[self pendingPath]];
+    if ([pending isKindOfClass:[NSDictionary class]]) {
+        NSString *action     = pending[@"action"];
+        NSString *fromId     = pending[@"fromSlotId"] ?: manifest[@"activeSlotId"];
+        NSString *targetId   = pending[@"targetSlotId"];
+        NSString *targetName = pending[@"targetName"];
+        BOOL isolateGC       = pending[@"isolateGC"] ? [pending[@"isolateGC"] boolValue] : YES;
+
+        // 1. Always snapshot the quiet, fully flushed previous slot first
+        BOOL backedUp = [self backupLiveSandboxToSlot:fromId];
+
+        if (backedUp && [action isEqualToString:@"new"] && targetId.length > 0) {
+            [self wipeLiveSandboxForFreshState];
+            NSMutableArray *slots = manifest[@"slots"];
+            BOOL exists = NO;
+            for (NSDictionary *s in slots) {
+                if ([s[@"id"] isEqualToString:targetId]) { exists = YES; break; }
+            }
+            if (!exists) {
+                NSInteger seq = [manifest[@"nextSeq"] integerValue];
+                if (seq < 2) seq = (NSInteger)slots.count + 1;
+                NSString *finalName = (targetName.length > 0)
+                    ? targetName
+                    : [NSString stringWithFormat:@"新进度 #%ld", (long)seq];
+                NSMutableDictionary *ns = [@{
+                    @"id": targetId,
+                    @"name": finalName,
+                    @"isMain": @NO,
+                    @"virtualIDFV": [[NSUUID UUID] UUIDString],
+                    @"isolateGC": @(isolateGC),
+                    @"level": @1,
+                    @"coins": @0,
+                    @"cash": @0,
+                    @"updatedAt": @([[NSDate date] timeIntervalSince1970]),
+                } mutableCopy];
+                [slots addObject:ns];
+                manifest[@"nextSeq"] = @(seq + 1);
+            }
+            manifest[@"activeSlotId"] = targetId;
+            [self saveManifest:manifest];
+        } else if (backedUp && [action isEqualToString:@"switch"] && targetId.length > 0) {
+            NSString *targetDir = [self slotDirForId:targetId];
+            if ([[NSFileManager defaultManager] fileExistsAtPath:targetDir]) {
+                [self wipeLiveSandboxForFreshState];
+                [self restoreSlotToLiveSandbox:targetId];
+                manifest[@"activeSlotId"] = targetId;
+                [self saveManifest:manifest];
+            }
+        } else if (backedUp && [action isEqualToString:@"clone"] && targetId.length > 0) {
+            NSFileManager *fm = [NSFileManager defaultManager];
+            NSString *srcDir = [self slotDirForId:fromId];
+            NSString *dstDir = [self slotDirForId:targetId];
+            [fm removeItemAtPath:dstDir error:nil];
+            if ([fm copyItemAtPath:srcDir toPath:dstDir error:nil]) {
+                NSMutableArray *slots = manifest[@"slots"];
+                NSDictionary *srcMeta = nil;
+                for (NSDictionary *s in slots) {
+                    if ([s[@"id"] isEqualToString:fromId]) { srcMeta = s; break; }
+                }
+                NSInteger seq = [manifest[@"nextSeq"] integerValue];
+                if (seq < 2) seq = (NSInteger)slots.count + 1;
+                NSString *finalName = (targetName.length > 0)
+                    ? targetName
+                    : [NSString stringWithFormat:@"副本进度 #%ld", (long)seq];
+                NSMutableDictionary *cs = [@{
+                    @"id": targetId,
+                    @"name": finalName,
+                    @"isMain": @NO,
+                    @"virtualIDFV": [[NSUUID UUID] UUIDString],
+                    @"isolateGC": @(isolateGC),
+                    @"level": srcMeta[@"level"] ?: @0,
+                    @"coins": srcMeta[@"coins"] ?: @0,
+                    @"cash":  srcMeta[@"cash"] ?: @0,
+                    @"updatedAt": @([[NSDate date] timeIntervalSince1970]),
+                } mutableCopy];
+                [slots addObject:cs];
+                manifest[@"nextSeq"] = @(seq + 1);
+                manifest[@"activeSlotId"] = targetId;
+                [self saveManifest:manifest];
+            }
+        }
+
+        // Always clear pending flag after commit attempt
+        [[NSFileManager defaultManager] removeItemAtPath:[self pendingPath] error:nil];
+    }
+
+    // Install per-slot IDFV & Game Center isolation hooks before main()
+    NSDictionary *active = [self activeSlotDict];
+    NSString *vIDFV = [active[@"virtualIDFV"] isKindOfClass:[NSString class]] ? active[@"virtualIDFV"] : nil;
+    BOOL isoGC = [active[@"isolateGC"] boolValue];
+    CMInstallIdentityHooks(vIDFV, isoGC);
+}
+
+// ================= Runtime Scheduling APIs =================
+
+- (BOOL)backupCurrentLiveStateToSlot:(NSString *)slotId {
+    CMForceNativeSave();
+    if (CMIsGameLoaded()) {
+        [self updateActiveSlotStatsWithLevel:CMGetLevel()
+                                       coins:CMGetInt("money")
+                                        cash:CMGetInt("moneyCash")];
+    }
+    return [self backupLiveSandboxToSlot:slotId];
+}
+
+- (void)flushLiveAndUpdateMeta {
+    CMForceNativeSave();
+    if (CMIsGameLoaded()) {
+        [self updateActiveSlotStatsWithLevel:CMGetLevel()
+                                       coins:CMGetInt("money")
+                                        cash:CMGetInt("moneyCash")];
+    }
+}
+
+- (BOOL)scheduleNewGameWithName:(NSString *)name isolateGC:(BOOL)isolateGC {
+    [self flushLiveAndUpdateMeta];
+    NSMutableDictionary *m = [self loadManifest];
+    NSInteger seq = [m[@"nextSeq"] integerValue];
+    if (seq < 2) seq = (NSInteger)[m[@"slots"] count] + 1;
+    NSString *newId = [NSString stringWithFormat:@"slot_%lld_%ld",
+                       (long long)[[NSDate date] timeIntervalSince1970], (long)seq];
+    NSDictionary *pending = @{
+        @"action": @"new",
+        @"fromSlotId": m[@"activeSlotId"] ?: @"slot_main",
+        @"targetSlotId": newId,
+        @"targetName": (name.length > 0 ? name : [NSString stringWithFormat:@"新进度 #%ld", (long)seq]),
+        @"isolateGC": @(isolateGC),
+    };
+    return [self writePlist:pending toPath:[self pendingPath]];
+}
+
+- (BOOL)scheduleSwitchToSlot:(NSString *)targetSlotId {
+    if (targetSlotId.length == 0) return NO;
+    NSMutableDictionary *m = [self loadManifest];
+    NSString *curId = m[@"activeSlotId"] ?: @"slot_main";
+    if ([curId isEqualToString:targetSlotId]) return NO;
+    if (![[NSFileManager defaultManager] fileExistsAtPath:[self slotDirForId:targetSlotId]]) {
+        return NO;
+    }
+    [self flushLiveAndUpdateMeta];
+    NSDictionary *pending = @{
+        @"action": @"switch",
+        @"fromSlotId": curId,
+        @"targetSlotId": targetSlotId,
+    };
+    return [self writePlist:pending toPath:[self pendingPath]];
+}
+
+- (BOOL)scheduleCloneCurrentWithName:(NSString *)name isolateGC:(BOOL)isolateGC {
+    [self flushLiveAndUpdateMeta];
+    NSMutableDictionary *m = [self loadManifest];
+    NSInteger seq = [m[@"nextSeq"] integerValue];
+    if (seq < 2) seq = (NSInteger)[m[@"slots"] count] + 1;
+    NSString *newId = [NSString stringWithFormat:@"slot_%lld_%ld",
+                       (long long)[[NSDate date] timeIntervalSince1970], (long)seq];
+    NSDictionary *pending = @{
+        @"action": @"clone",
+        @"fromSlotId": m[@"activeSlotId"] ?: @"slot_main",
+        @"targetSlotId": newId,
+        @"targetName": (name.length > 0 ? name : [NSString stringWithFormat:@"副本进度 #%ld", (long)seq]),
+        @"isolateGC": @(isolateGC),
+    };
+    return [self writePlist:pending toPath:[self pendingPath]];
+}
+
+- (BOOL)renameSlot:(NSString *)slotId toName:(NSString *)newName {
+    if (slotId.length == 0 || newName.length == 0) return NO;
+    NSMutableDictionary *m = [self loadManifest];
+    for (NSMutableDictionary *s in m[@"slots"]) {
+        if ([s[@"id"] isEqualToString:slotId]) {
+            s[@"name"] = newName;
+            [self saveManifest:m];
+            return YES;
+        }
+    }
+    return NO;
+}
+
+- (BOOL)toggleIsolateGCForSlot:(NSString *)slotId {
+    NSMutableDictionary *m = [self loadManifest];
+    for (NSMutableDictionary *s in m[@"slots"]) {
+        if ([s[@"id"] isEqualToString:slotId]) {
+            BOOL next = ![s[@"isolateGC"] boolValue];
+            s[@"isolateGC"] = @(next);
+            [self saveManifest:m];
+            if ([slotId isEqualToString:m[@"activeSlotId"]]) {
+                gActiveIsolateGC = next;
+            }
+            return YES;
+        }
+    }
+    return NO;
+}
+
+- (BOOL)deleteSlot:(NSString *)slotId {
+    NSMutableDictionary *m = [self loadManifest];
+    if ([slotId isEqualToString:m[@"activeSlotId"]]) return NO;
+    NSMutableArray *slots = m[@"slots"];
+    NSInteger foundIdx = NSNotFound;
+    for (NSInteger i = 0; i < (NSInteger)slots.count; i++) {
+        if ([slots[i][@"id"] isEqualToString:slotId]) {
+            foundIdx = i;
+            break;
+        }
+    }
+    if (foundIdx == NSNotFound) return NO;
+    [slots removeObjectAtIndex:foundIdx];
+    [[NSFileManager defaultManager] removeItemAtPath:[self slotDirForId:slotId] error:nil];
+    [self saveManifest:m];
+    return YES;
+}
+
+@end
+
+// ============================================================================
 // Floating Overlay UI (Stealth ObjC class name: CMOverlayController)
 // Long-press MOD button -> hide completely; 3-finger tap anywhere -> toggle show/hide
 // ============================================================================
@@ -225,6 +1098,10 @@ static inline int64_t CMApplyValue(const char *key, int64_t amount, BOOL setMode
 @property (nonatomic, strong) UIView *togglesPage;
 @property (nonatomic, strong) UIView *resourcesPage;
 @property (nonatomic, strong) UIView *kitsPage;
+@property (nonatomic, strong) UIView *savesPage;
+@property (nonatomic, strong) UIScrollView *savesScroll;
+@property (nonatomic, strong) UILabel *activeSlotSummaryLabel;
+@property (nonatomic, strong) UISwitch *defaultIsolateGCSwitch;
 @property (nonatomic, strong) NSMutableArray<UISwitch *> *switches;
 @property (nonatomic, strong) UISegmentedControl *expMultControl;
 @property (nonatomic, strong) UILabel *statusLabel;
@@ -232,6 +1109,7 @@ static inline int64_t CMApplyValue(const char *key, int64_t amount, BOOL setMode
 @property (nonatomic, strong) UITextField *amountField;
 @property (nonatomic, strong) UITextField *customKeyField;
 @property (nonatomic, strong) UISegmentedControl *modeControl;
+@property (nonatomic, strong) NSMutableDictionary *modPrefsCache;
 @property (nonatomic, assign) BOOL panelVisible;
 @property (nonatomic, assign) BOOL stealthHidden;
 + (instancetype)shared;
@@ -251,29 +1129,70 @@ static inline int64_t CMApplyValue(const char *key, int64_t amount, BOOL setMode
     return inst;
 }
 
+// ================= Independent Mod Preferences (Survives Slot Switch!) =================
+
 - (NSString *)defaultsKeyForFlag:(NSInteger)idx {
     return [NSString stringWithFormat:@"cm_v50_flag_%ld", (long)idx];
+}
+
+- (NSMutableDictionary *)loadModPrefs {
+    if (self.modPrefsCache) return self.modPrefsCache;
+    NSString *path = [[CMProfileManager shared] modPrefsPath];
+    NSMutableDictionary *dict = nil;
+    NSData *raw = [NSData dataWithContentsOfFile:path];
+    if (raw) {
+        id parsed = [NSPropertyListSerialization propertyListWithData:raw
+                                                              options:NSPropertyListMutableContainersAndLeaves
+                                                               format:NULL
+                                                                error:nil];
+        if ([parsed isKindOfClass:[NSMutableDictionary class]]) {
+            dict = parsed;
+        }
+    }
+    if (!dict) {
+        // One-time migration from v5.0 NSUserDefaults if present
+        dict = [NSMutableDictionary dictionary];
+        NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+        for (NSInteger i = 0; i < kFlagCount; i++) {
+            NSString *k = [self defaultsKeyForFlag:i];
+            id v = [ud objectForKey:k];
+            if (v) dict[k] = v;
+        }
+        [self saveModPrefs:dict];
+    }
+    self.modPrefsCache = dict;
+    return dict;
+}
+
+- (void)saveModPrefs:(NSDictionary *)dict {
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:dict
+                                                              format:NSPropertyListBinaryFormat_v1_0
+                                                             options:0
+                                                               error:nil];
+    if (data) {
+        [data writeToFile:[[CMProfileManager shared] modPrefsPath] atomically:YES];
+    }
 }
 
 - (void)setFlagByte:(NSInteger)idx value:(uint8_t)val persist:(BOOL)persist {
     if (idx < 0 || idx >= kFlagCount) return;
     FlagTablePtr()[idx] = val;
     if (persist) {
-        NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-        [ud setInteger:val forKey:[self defaultsKeyForFlag:idx]];
-        [ud synchronize];
+        NSMutableDictionary *prefs = [self loadModPrefs];
+        prefs[[self defaultsKeyForFlag:idx]] = @(val);
+        [self saveModPrefs:prefs];
     }
 }
 
 - (uint8_t)savedFlagByte:(NSInteger)idx {
-    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    NSMutableDictionary *prefs = [self loadModPrefs];
     NSString *k = [self defaultsKeyForFlag:idx];
-    if ([ud objectForKey:k] == nil) {
+    if (prefs[k] == nil) {
         if (idx == kFlagBypassAC || idx == kFlagSafeZeroSpend) return 1;
         if (idx == kFlagExpMult) return 1;
         return 0;
     }
-    return (uint8_t)[ud integerForKey:k];
+    return (uint8_t)[prefs[k] integerValue];
 }
 
 - (void)restoreSavedFlags {
@@ -283,6 +1202,8 @@ static inline int64_t CMApplyValue(const char *key, int64_t amount, BOOL setMode
         [self setFlagByte:i value:v persist:NO];
     }
 }
+
+// ================= Window / Alert Helpers =================
 
 - (UIWindow *)activeKeyWindow {
     if (@available(iOS 13.0, *)) {
@@ -301,6 +1222,15 @@ static inline int64_t CMApplyValue(const char *key, int64_t amount, BOOL setMode
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
     return [UIApplication sharedApplication].keyWindow;
 #pragma clang diagnostic pop
+}
+
+- (UIViewController *)topViewController {
+    UIWindow *win = [self activeKeyWindow];
+    UIViewController *vc = win.rootViewController;
+    while (vc.presentedViewController) {
+        vc = vc.presentedViewController;
+    }
+    return vc;
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
@@ -328,7 +1258,7 @@ static inline int64_t CMApplyValue(const char *key, int64_t amount, BOOL setMode
         [win addGestureRecognizer:tripleTap];
 
         UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
-        btn.frame = CGRectMake(14, 110, 46, 46);
+        btn.frame = CGRectMake(14, 90, 46, 46);
         btn.backgroundColor = [UIColor colorWithRed:0.10 green:0.54 blue:0.94 alpha:0.90];
         btn.layer.cornerRadius = 23;
         btn.layer.borderWidth = 2.0;
@@ -361,16 +1291,21 @@ static inline int64_t CMApplyValue(const char *key, int64_t amount, BOOL setMode
     b.layer.cornerRadius = 7;
     [b setTitle:title forState:UIControlStateNormal];
     [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    b.titleLabel.font = [UIFont boldSystemFontOfSize:12];
+    b.titleLabel.font = [UIFont boldSystemFontOfSize:11.5];
+    b.titleLabel.adjustsFontSizeToFitWidth = YES;
+    b.titleLabel.minimumScaleFactor = 0.75;
     [b addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
     return b;
 }
 
 - (void)buildPanelInWindow:(UIWindow *)win {
-    CGFloat w = 338, h = 504;
+    CGFloat maxW = win.bounds.size.width - 16;
+    CGFloat maxH = win.bounds.size.height - 20;
+    CGFloat w = MIN(352.0, MAX(310.0, maxW));
+    CGFloat h = MIN(504.0, MAX(310.0, maxH));
     CGFloat x = (win.bounds.size.width - w) * 0.5;
     CGFloat y = (win.bounds.size.height - h) * 0.5;
-    if (y < 28) y = 28;
+    if (y < 10) y = 10;
 
     UIView *panel = [[UIView alloc] initWithFrame:CGRectMake(x, y, w, h)];
     panel.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.95];
@@ -380,19 +1315,19 @@ static inline int64_t CMApplyValue(const char *key, int64_t amount, BOOL setMode
     panel.hidden = YES;
 
     // Draggable header
-    UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 40)];
+    UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 38)];
     UIPanGestureRecognizer *panelPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePanelPan:)];
     [header addGestureRecognizer:panelPan];
     [panel addSubview:header];
 
-    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(14, 10, w - 92, 22)];
-    title.text = @"Township 41.0.0 v5.0 全功能防封";
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(14, 9, w - 92, 22)];
+    title.text = @"Township 41.0.0 v5.1 多档防封";
     title.textColor = [UIColor whiteColor];
-    title.font = [UIFont boldSystemFontOfSize:14.5];
+    title.font = [UIFont boldSystemFontOfSize:14.0];
     [header addSubview:title];
 
     UIButton *hideBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    hideBtn.frame = CGRectMake(w - 78, 7, 38, 26);
+    hideBtn.frame = CGRectMake(w - 78, 6, 38, 26);
     hideBtn.backgroundColor = [UIColor colorWithWhite:0.22 alpha:1.0];
     hideBtn.layer.cornerRadius = 6;
     [hideBtn setTitle:@"隐身" forState:UIControlStateNormal];
@@ -402,33 +1337,33 @@ static inline int64_t CMApplyValue(const char *key, int64_t amount, BOOL setMode
     [header addSubview:hideBtn];
 
     UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    closeBtn.frame = CGRectMake(w - 36, 5, 30, 30);
+    closeBtn.frame = CGRectMake(w - 36, 4, 30, 30);
     [closeBtn setTitle:@"X" forState:UIControlStateNormal];
     [closeBtn setTitleColor:[UIColor lightGrayColor] forState:UIControlStateNormal];
     closeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:15];
     [closeBtn addTarget:self action:@selector(togglePanel) forControlEvents:UIControlEventTouchUpInside];
     [header addSubview:closeBtn];
 
-    // 3-Tab switcher
-    UISegmentedControl *tabs = [[UISegmentedControl alloc] initWithItems:@[@"功能开关 (15)", @"数值修改", @"洗白/全套补给"]];
-    tabs.frame = CGRectMake(14, 42, w - 28, 30);
+    // 4-Tab switcher: 功能 / 修改 / 补给 / 存档
+    UISegmentedControl *tabs = [[UISegmentedControl alloc] initWithItems:@[@"功能(15)", @"数值修改", @"洗白补给", @"新开局/存档"]];
+    tabs.frame = CGRectMake(12, 40, w - 24, 28);
     tabs.selectedSegmentIndex = 0;
     if (@available(iOS 13.0, *)) {
         tabs.selectedSegmentTintColor = [UIColor colorWithRed:0.14 green:0.50 blue:0.88 alpha:1.0];
     }
     [tabs setTitleTextAttributes:@{NSForegroundColorAttributeName: [UIColor whiteColor],
-                                   NSFontAttributeName: [UIFont boldSystemFontOfSize:11.5]}
+                                   NSFontAttributeName: [UIFont boldSystemFontOfSize:11.0]}
                         forState:UIControlStateNormal];
     [tabs addTarget:self action:@selector(onTabChanged:) forControlEvents:UIControlEventValueChanged];
     self.tabControl = tabs;
     [panel addSubview:tabs];
 
-    CGRect pageFrame = CGRectMake(0, 78, w, h - 108);
+    CGRect pageFrame = CGRectMake(0, 74, w, h - 102);
     CGFloat halfW = (w - 28 - 8) / 2.0;
 
     // ================= Page 1: Scrollable 15 Feature Toggles + Exp Multiplier =================
     UIView *tp = [[UIView alloc] initWithFrame:pageFrame];
-    UIScrollView *scroll = [[UIScrollView alloc] initWithFrame:CGRectMake(0, 0, w, pageFrame.size.height - 42)];
+    UIScrollView *scroll = [[UIScrollView alloc] initWithFrame:CGRectMake(0, 0, w, pageFrame.size.height - 40)];
     scroll.showsVerticalScrollIndicator = YES;
     scroll.alwaysBounceVertical = YES;
 
@@ -495,7 +1430,6 @@ static inline int64_t CMApplyValue(const char *key, int64_t amount, BOOL setMode
         rowY += 50;
     }
 
-    // Exp Multiplier selector row (1x / 2x / 5x / 10x)
     UIView *expRow = [[UIView alloc] initWithFrame:CGRectMake(14, rowY, w - 28, 56)];
     expRow.backgroundColor = [UIColor colorWithRed:0.16 green:0.14 blue:0.24 alpha:1.0];
     expRow.layer.cornerRadius = 8;
@@ -525,21 +1459,25 @@ static inline int64_t CMApplyValue(const char *key, int64_t amount, BOOL setMode
     scroll.contentSize = CGSizeMake(w, rowY + 4);
     [tp addSubview:scroll];
 
-    CGFloat btnBarY = pageFrame.size.height - 36;
-    [tp addSubview:[self makeButtonWithFrame:CGRectMake(14, btnBarY, halfW, 32)
+    CGFloat btnBarY = pageFrame.size.height - 34;
+    [tp addSubview:[self makeButtonWithFrame:CGRectMake(14, btnBarY, halfW, 30)
                                        title:@"防封全开 (推荐组合)"
                                        color:[UIColor colorWithRed:0.14 green:0.55 blue:0.36 alpha:1.0]
                                       action:@selector(onAllTogglesOn)]];
-    [tp addSubview:[self makeButtonWithFrame:CGRectMake(14 + halfW + 8, btnBarY, halfW, 32)
+    [tp addSubview:[self makeButtonWithFrame:CGRectMake(14 + halfW + 8, btnBarY, halfW, 30)
                                        title:@"纯护盾模式 (Reset)"
                                        color:[UIColor colorWithRed:0.62 green:0.22 blue:0.22 alpha:1.0]
                                       action:@selector(onAllTogglesOff)]];
     self.togglesPage = tp;
     [panel addSubview:tp];
 
-    // ================= Page 2: Direct Resource Editor =================
+    // ================= Page 2: Scrollable Direct Resource Editor =================
     UIView *rp = [[UIView alloc] initWithFrame:pageFrame];
     rp.hidden = YES;
+
+    UIScrollView *rScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(0, 0, w, pageFrame.size.height)];
+    rScroll.showsVerticalScrollIndicator = YES;
+    rScroll.alwaysBounceVertical = YES;
 
     UILabel *status = [[UILabel alloc] initWithFrame:CGRectMake(14, 2, w - 28, 48)];
     status.textColor = [UIColor colorWithRed:0.55 green:0.95 blue:0.65 alpha:1.0];
@@ -547,7 +1485,7 @@ static inline int64_t CMApplyValue(const char *key, int64_t amount, BOOL setMode
     status.numberOfLines = 3;
     status.text = @"Loading...";
     self.statusLabel = status;
-    [rp addSubview:status];
+    [rScroll addSubview:status];
 
     UISegmentedControl *seg = [[UISegmentedControl alloc] initWithItems:@[@"Add (+)", @"Set (=)"]];
     seg.frame = CGRectMake(14, 54, w - 28, 26);
@@ -557,7 +1495,7 @@ static inline int64_t CMApplyValue(const char *key, int64_t amount, BOOL setMode
     }
     [seg setTitleTextAttributes:@{NSForegroundColorAttributeName: [UIColor whiteColor]} forState:UIControlStateNormal];
     self.modeControl = seg;
-    [rp addSubview:seg];
+    [rScroll addSubview:seg];
 
     UITextField *tf = [[UITextField alloc] initWithFrame:CGRectMake(14, 86, w - 28, 30)];
     tf.backgroundColor = [UIColor colorWithWhite:0.18 alpha:1.0];
@@ -570,7 +1508,7 @@ static inline int64_t CMApplyValue(const char *key, int64_t amount, BOOL setMode
     tf.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 8, 30)];
     tf.leftViewMode = UITextFieldViewModeAlways;
     self.amountField = tf;
-    [rp addSubview:tf];
+    [rScroll addSubview:tf];
 
     NSArray<NSString *> *presets = @[@"1K", @"10K", @"100K", @"1M"];
     CGFloat pw = (w - 28 - 18) / 4.0;
@@ -580,7 +1518,7 @@ static inline int64_t CMApplyValue(const char *key, int64_t amount, BOOL setMode
                                            color:[UIColor colorWithWhite:0.24 alpha:1.0]
                                           action:@selector(onPresetTap:)];
         pb.tag = i;
-        [rp addSubview:pb];
+        [rScroll addSubview:pb];
     }
 
     UIColor *blue   = [UIColor colorWithRed:0.15 green:0.44 blue:0.80 alpha:1.0];
@@ -601,10 +1539,10 @@ static inline int64_t CMApplyValue(const char *key, int64_t amount, BOOL setMode
     for (NSInteger i = 0; i < (NSInteger)grid.count; i++) {
         NSInteger col = i % 2, row = i / 2;
         NSDictionary *item = grid[i];
-        [rp addSubview:[self makeButtonWithFrame:CGRectMake(14 + col * (halfW + 8), gy + row * 34, halfW, 29)
-                                           title:item[@"t"]
-                                           color:item[@"c"]
-                                          action:NSSelectorFromString(item[@"s"])]];
+        [rScroll addSubview:[self makeButtonWithFrame:CGRectMake(14 + col * (halfW + 8), gy + row * 34, halfW, 29)
+                                                title:item[@"t"]
+                                                color:item[@"c"]
+                                               action:NSSelectorFromString(item[@"s"])]];
     }
 
     CGFloat cy = gy + 3 * 34 + 6;
@@ -620,21 +1558,23 @@ static inline int64_t CMApplyValue(const char *key, int64_t amount, BOOL setMode
     ck.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 8, 28)];
     ck.leftViewMode = UITextFieldViewModeAlways;
     self.customKeyField = ck;
-    [rp addSubview:ck];
+    [rScroll addSubview:ck];
 
-    [rp addSubview:[self makeButtonWithFrame:CGRectMake(14, cy + 34, halfW, 28)
-                                       title:@"Read Key"
-                                       color:[UIColor colorWithWhite:0.28 alpha:1.0]
-                                      action:@selector(onCustomRead)]];
-    [rp addSubview:[self makeButtonWithFrame:CGRectMake(14 + halfW + 8, cy + 34, halfW, 28)
-                                       title:@"Apply Key"
-                                       color:purple
-                                      action:@selector(onCustomApply)]];
-    [rp addSubview:[self makeButtonWithFrame:CGRectMake(14, cy + 68, w - 28, 28)
-                                       title:@"Refresh Balance (刷新真实余额)"
-                                       color:[UIColor colorWithWhite:0.22 alpha:1.0]
-                                      action:@selector(refreshStatus)]];
+    [rScroll addSubview:[self makeButtonWithFrame:CGRectMake(14, cy + 34, halfW, 28)
+                                            title:@"Read Key"
+                                            color:[UIColor colorWithWhite:0.28 alpha:1.0]
+                                           action:@selector(onCustomRead)]];
+    [rScroll addSubview:[self makeButtonWithFrame:CGRectMake(14 + halfW + 8, cy + 34, halfW, 28)
+                                            title:@"Apply Key"
+                                            color:purple
+                                           action:@selector(onCustomApply)]];
+    [rScroll addSubview:[self makeButtonWithFrame:CGRectMake(14, cy + 68, w - 28, 28)
+                                            title:@"Refresh Balance (刷新真实余额)"
+                                            color:[UIColor colorWithWhite:0.22 alpha:1.0]
+                                           action:@selector(refreshStatus)]];
 
+    rScroll.contentSize = CGSizeMake(w, cy + 104);
+    [rp addSubview:rScroll];
     self.resourcesPage = rp;
     [panel addSubview:rp];
 
@@ -675,21 +1615,409 @@ static inline int64_t CMApplyValue(const char *key, int64_t amount, BOOL setMode
     }
     kScroll.contentSize = CGSizeMake(w, ky + 6);
     [kp addSubview:kScroll];
-
     self.kitsPage = kp;
     [panel addSubview:kp];
 
+    // ================= Page 4: New Game & Multi-Slot Switcher =================
+    UIView *sp = [[UIView alloc] initWithFrame:pageFrame];
+    sp.hidden = YES;
+
+    UIScrollView *sScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(0, 0, w, pageFrame.size.height)];
+    sScroll.showsVerticalScrollIndicator = YES;
+    sScroll.alwaysBounceVertical = YES;
+    self.savesScroll = sScroll;
+    [sp addSubview:sScroll];
+    self.savesPage = sp;
+    [panel addSubview:sp];
+    [self rebuildSavesPage];
+
     // Bottom Toast bar
-    UILabel *toast = [[UILabel alloc] initWithFrame:CGRectMake(14, h - 28, w - 28, 20)];
+    UILabel *toast = [[UILabel alloc] initWithFrame:CGRectMake(12, h - 24, w - 24, 18)];
     toast.textColor = [UIColor colorWithRed:1.0 green:0.86 blue:0.40 alpha:1.0];
     toast.font = [UIFont monospacedSystemFontOfSize:10.5 weight:UIFontWeightMedium];
     toast.textAlignment = NSTextAlignmentCenter;
-    toast.text = @"v5.0 Ready | 长按球隐身 / 三指轻点唤出";
+    toast.text = @"v5.1 Ready | 多档位一键切换 + 长按隐身/三指唤出";
     self.toastLabel = toast;
     [panel addSubview:toast];
 
     self.panelView = panel;
     [win addSubview:panel];
+}
+
+// ================= Page 4: Multi-Slot Save Manager UI =================
+
+- (NSString *)formatShortNumber:(int64_t)n {
+    if (n >= 1000000) return [NSString stringWithFormat:@"%.1fM", (double)n / 1000000.0];
+    if (n >= 1000)    return [NSString stringWithFormat:@"%.1fK", (double)n / 1000.0];
+    return [NSString stringWithFormat:@"%lld", n];
+}
+
+- (NSString *)formatTimestamp:(NSTimeInterval)ts {
+    if (ts <= 0) return @"--";
+    NSDate *d = [NSDate dateWithTimeIntervalSince1970:ts];
+    NSDateFormatter *df = [[NSDateFormatter alloc] init];
+    df.dateFormat = @"MM-dd HH:mm";
+    return [df stringFromDate:d];
+}
+
+- (void)rebuildSavesPage {
+    UIScrollView *sScroll = self.savesScroll;
+    if (!sScroll) return;
+    for (UIView *sub in [sScroll.subviews copy]) {
+        [sub removeFromSuperview];
+    }
+
+    CGFloat w = sScroll.bounds.size.width;
+    CGFloat halfW = (w - 28 - 8) / 2.0;
+    CGFloat y = 4;
+
+    CMProfileManager *pm = [CMProfileManager shared];
+    if (CMIsGameLoaded()) {
+        [pm updateActiveSlotStatsWithLevel:CMGetLevel()
+                                     coins:CMGetInt("money")
+                                      cash:CMGetInt("moneyCash")];
+    }
+    NSDictionary *active = [pm activeSlotDict];
+    NSString *activeId = active[@"id"] ?: @"slot_main";
+
+    // Active Slot Banner Card
+    UIView *banner = [[UIView alloc] initWithFrame:CGRectMake(14, y, w - 28, 54)];
+    banner.backgroundColor = [UIColor colorWithRed:0.10 green:0.22 blue:0.18 alpha:1.0];
+    banner.layer.cornerRadius = 9;
+    banner.layer.borderWidth = 1.0;
+    banner.layer.borderColor = [UIColor colorWithRed:0.25 green:0.78 blue:0.52 alpha:0.65].CGColor;
+
+    UILabel *bTitle = [[UILabel alloc] initWithFrame:CGRectMake(10, 5, w - 48, 20)];
+    BOOL isMain = [active[@"isMain"] boolValue];
+    BOOL isoGC  = [active[@"isolateGC"] boolValue];
+    bTitle.text = [NSString stringWithFormat:@"当前：%@  %@",
+                   active[@"name"] ?: @"主存档",
+                   isMain ? @"[原机身份]" : (isoGC ? @"[新机+隔绝GC]" : @"[独立新机]")];
+    bTitle.textColor = [UIColor colorWithRed:0.55 green:0.98 blue:0.72 alpha:1.0];
+    bTitle.font = [UIFont boldSystemFontOfSize:12.5];
+    [banner addSubview:bTitle];
+
+    UILabel *bSub = [[UILabel alloc] initWithFrame:CGRectMake(10, 27, w - 48, 20)];
+    int32_t curLvl = CMIsGameLoaded() ? CMGetLevel() : [active[@"level"] intValue];
+    int64_t curCoins = CMIsGameLoaded() ? CMGetInt("money") : [active[@"coins"] longLongValue];
+    int64_t curCash  = CMIsGameLoaded() ? CMGetInt("moneyCash") : [active[@"cash"] longLongValue];
+    bSub.text = [NSString stringWithFormat:@"Lv.%d  金币:%@  绿钞:%@  (切换自动保存当前进度)",
+                 curLvl, [self formatShortNumber:curCoins], [self formatShortNumber:curCash]];
+    bSub.textColor = [UIColor colorWithWhite:0.84 alpha:1.0];
+    bSub.font = [UIFont monospacedSystemFontOfSize:10.5 weight:UIFontWeightRegular];
+    bSub.adjustsFontSizeToFitWidth = YES;
+    self.activeSlotSummaryLabel = bSub;
+    [banner addSubview:bSub];
+    [sScroll addSubview:banner];
+    y += 60;
+
+    // Primary Action Row: New Game + Clone Current
+    [sScroll addSubview:[self makeButtonWithFrame:CGRectMake(14, y, halfW, 36)
+                                            title:@"+ 开启全新进度 (新开局)"
+                                            color:[UIColor colorWithRed:0.12 green:0.54 blue:0.90 alpha:1.0]
+                                           action:@selector(onStartNewGameTap)]];
+    [sScroll addSubview:[self makeButtonWithFrame:CGRectMake(14 + halfW + 8, y, halfW, 36)
+                                            title:@"复制当前进度为新档"
+                                            color:[UIColor colorWithRed:0.46 green:0.30 blue:0.76 alpha:1.0]
+                                           action:@selector(onCloneCurrentTap)]];
+    y += 42;
+
+    // Default Isolation Toggle Row
+    UIView *isoRow = [[UIView alloc] initWithFrame:CGRectMake(14, y, w - 28, 38)];
+    isoRow.backgroundColor = [UIColor colorWithWhite:0.14 alpha:1.0];
+    isoRow.layer.cornerRadius = 8;
+    UILabel *isoLbl = [[UILabel alloc] initWithFrame:CGRectMake(10, 4, w - 96, 30)];
+    isoLbl.text = @"新开局隔离设备ID与GameCenter\n(防Apple云端把主号覆盖到新号)";
+    isoLbl.textColor = [UIColor colorWithWhite:0.86 alpha:1.0];
+    isoLbl.font = [UIFont systemFontOfSize:10.5];
+    isoLbl.numberOfLines = 2;
+    [isoRow addSubview:isoLbl];
+
+    UISwitch *isoSw = [[UISwitch alloc] initWithFrame:CGRectMake(w - 28 - 60, 4, 51, 31)];
+    isoSw.onTintColor = [UIColor colorWithRed:0.18 green:0.75 blue:0.42 alpha:1.0];
+    isoSw.on = [pm defaultIsolateGC];
+    [isoSw addTarget:self action:@selector(onDefaultIsolateGCChanged:) forControlEvents:UIControlEventValueChanged];
+    self.defaultIsolateGCSwitch = isoSw;
+    [isoRow addSubview:isoSw];
+    [sScroll addSubview:isoRow];
+    y += 44;
+
+    // Section Label
+    NSArray<NSDictionary *> *slots = [pm allSlots];
+    UILabel *secLbl = [[UILabel alloc] initWithFrame:CGRectMake(14, y, w - 28, 18)];
+    secLbl.text = [NSString stringWithFormat:@"所有存档槽位 (%lu) · 不删热更包 · 切换秒进：",
+                   (unsigned long)slots.count];
+    secLbl.textColor = [UIColor colorWithWhite:0.70 alpha:1.0];
+    secLbl.font = [UIFont boldSystemFontOfSize:11];
+    [sScroll addSubview:secLbl];
+    y += 22;
+
+    // Slot Cards
+    for (NSInteger i = 0; i < (NSInteger)slots.count; i++) {
+        NSDictionary *slot = slots[i];
+        NSString *sid = slot[@"id"];
+        BOOL isCurrent = [sid isEqualToString:activeId];
+        BOOL slotMain  = [slot[@"isMain"] boolValue];
+        BOOL slotGC    = [slot[@"isolateGC"] boolValue];
+
+        UIView *card = [[UIView alloc] initWithFrame:CGRectMake(14, y, w - 28, 72)];
+        card.backgroundColor = isCurrent
+            ? [UIColor colorWithRed:0.12 green:0.20 blue:0.26 alpha:1.0]
+            : [UIColor colorWithWhite:0.14 alpha:1.0];
+        card.layer.cornerRadius = 8;
+        card.layer.borderWidth = isCurrent ? 1.0 : 0.0;
+        card.layer.borderColor = [UIColor colorWithRed:0.30 green:0.72 blue:1.0 alpha:0.65].CGColor;
+
+        UILabel *nameLbl = [[UILabel alloc] initWithFrame:CGRectMake(10, 5, w - 48, 18)];
+        nameLbl.text = [NSString stringWithFormat:@"%@%@  %@",
+                        slot[@"name"] ?: sid,
+                        isCurrent ? @"  [使用中]" : @"",
+                        slotMain ? @"• 原机" : (slotGC ? @"• 新机隔GC" : @"• 新机")];
+        nameLbl.textColor = isCurrent
+            ? [UIColor colorWithRed:0.58 green:0.90 blue:1.0 alpha:1.0]
+            : [UIColor whiteColor];
+        nameLbl.font = [UIFont boldSystemFontOfSize:12.5];
+        [card addSubview:nameLbl];
+
+        UILabel *metaLbl = [[UILabel alloc] initWithFrame:CGRectMake(10, 23, w - 48, 15)];
+        metaLbl.text = [NSString stringWithFormat:@"Lv.%d | 金币:%@ | 绿钞:%@ | %@",
+                        [slot[@"level"] intValue],
+                        [self formatShortNumber:[slot[@"coins"] longLongValue]],
+                        [self formatShortNumber:[slot[@"cash"] longLongValue]],
+                        [self formatTimestamp:[slot[@"updatedAt"] doubleValue]]];
+        metaLbl.textColor = [UIColor colorWithWhite:0.70 alpha:1.0];
+        metaLbl.font = [UIFont monospacedSystemFontOfSize:10.0 weight:UIFontWeightRegular];
+        [card addSubview:metaLbl];
+
+        CGFloat bx = 10;
+        CGFloat by = 41;
+        CGFloat bh = 25;
+        if (isCurrent) {
+            UIButton *bkBtn = [self makeButtonWithFrame:CGRectMake(bx, by, 86, bh)
+                                                  title:@"立即备份"
+                                                  color:[UIColor colorWithRed:0.16 green:0.50 blue:0.72 alpha:1.0]
+                                                 action:@selector(onBackupCurrentSlotTap:)];
+            bkBtn.tag = i;
+            [card addSubview:bkBtn];
+            bx += 92;
+
+            UIButton *rnBtn = [self makeButtonWithFrame:CGRectMake(bx, by, 54, bh)
+                                                  title:@"改名"
+                                                  color:[UIColor colorWithWhite:0.28 alpha:1.0]
+                                                 action:@selector(onRenameSlotTap:)];
+            rnBtn.tag = i;
+            [card addSubview:rnBtn];
+            bx += 60;
+
+            if (!slotMain) {
+                UIButton *gcBtn = [self makeButtonWithFrame:CGRectMake(bx, by, w - 28 - bx - 10, bh)
+                                                      title:(slotGC ? @"GC隔离:开" : @"GC隔离:关")
+                                                      color:(slotGC ? [UIColor colorWithRed:0.18 green:0.52 blue:0.36 alpha:1.0]
+                                                                    : [UIColor colorWithWhite:0.30 alpha:1.0])
+                                                     action:@selector(onToggleSlotGCTap:)];
+                gcBtn.tag = i;
+                [card addSubview:gcBtn];
+            }
+        } else {
+            UIButton *swBtn = [self makeButtonWithFrame:CGRectMake(bx, by, 92, bh)
+                                                  title:@"一键切换"
+                                                  color:[UIColor colorWithRed:0.14 green:0.60 blue:0.38 alpha:1.0]
+                                                 action:@selector(onSwitchSlotTap:)];
+            swBtn.tag = i;
+            [card addSubview:swBtn];
+            bx += 98;
+
+            UIButton *rnBtn = [self makeButtonWithFrame:CGRectMake(bx, by, 54, bh)
+                                                  title:@"改名"
+                                                  color:[UIColor colorWithWhite:0.28 alpha:1.0]
+                                                 action:@selector(onRenameSlotTap:)];
+            rnBtn.tag = i;
+            [card addSubview:rnBtn];
+            bx += 60;
+
+            UIButton *delBtn = [self makeButtonWithFrame:CGRectMake(bx, by, 54, bh)
+                                                   title:@"删除"
+                                                   color:[UIColor colorWithRed:0.68 green:0.20 blue:0.22 alpha:1.0]
+                                                  action:@selector(onDeleteSlotTap:)];
+            delBtn.tag = i;
+            [card addSubview:delBtn];
+        }
+
+        [sScroll addSubview:card];
+        y += 78;
+    }
+
+    sScroll.contentSize = CGSizeMake(w, y + 6);
+}
+
+- (void)performCleanRestartWithMessage:(NSString *)msg {
+    [self showToast:msg];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        _exit(0);
+    });
+}
+
+- (void)onDefaultIsolateGCChanged:(UISwitch *)sw {
+    [[CMProfileManager shared] setDefaultIsolateGC:sw.isOn];
+    [self showToast:sw.isOn ? @"新开局将自动隔离IDFV与GameCenter" : @"已关闭默认GameCenter隔离"];
+}
+
+- (void)onStartNewGameTap {
+    CMProfileManager *pm = [CMProfileManager shared];
+    NSInteger nextSeq = [[pm loadManifest][@"nextSeq"] integerValue];
+    if (nextSeq < 2) nextSeq = (NSInteger)[pm allSlots].count + 1;
+    NSString *defaultName = [NSString stringWithFormat:@"新进度 #%ld", (long)nextSeq];
+
+    UIAlertController *ac = [UIAlertController
+        alertControllerWithTitle:@"开启全新进度 (新开局)"
+                         message:@"系统会先自动保存你当前的旧进度，不会丢失！\n确认后游戏将退出，你只需重新点击桌面图标打开游戏，即可进入 Lv.1 全新进度，随时可一键切回旧档。"
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = defaultName;
+        tf.text = defaultName;
+    }];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"保存旧档并立即新开局"
+                                           style:UIAlertActionStyleDefault
+                                         handler:^(UIAlertAction * _Nonnull action) {
+        NSString *name = [ac.textFields.firstObject.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (name.length == 0) name = defaultName;
+        BOOL ok = [pm scheduleNewGameWithName:name isolateGC:[pm defaultIsolateGC]];
+        if (ok) {
+            [self performCleanRestartWithMessage:@"旧档已落盘！正在退出，请重开游戏进入新进度"];
+        } else {
+            [self showToast:@"新开局准备失败，请检查存储空间"];
+        }
+    }]];
+    [[self topViewController] presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)onCloneCurrentTap {
+    CMProfileManager *pm = [CMProfileManager shared];
+    NSInteger nextSeq = [[pm loadManifest][@"nextSeq"] integerValue];
+    if (nextSeq < 2) nextSeq = (NSInteger)[pm allSlots].count + 1;
+    NSString *defaultName = [NSString stringWithFormat:@"副本进度 #%ld", (long)nextSeq];
+
+    UIAlertController *ac = [UIAlertController
+        alertControllerWithTitle:@"复制当前进度为新槽位"
+                         message:@"将当前完整存档复制一份并切入副本（分配独立新机指纹），原进度保持不变！确认后将退出，重开图标生效。"
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = defaultName;
+        tf.text = defaultName;
+    }];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"复制并切入副本"
+                                           style:UIAlertActionStyleDefault
+                                         handler:^(UIAlertAction * _Nonnull action) {
+        NSString *name = [ac.textFields.firstObject.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (name.length == 0) name = defaultName;
+        BOOL ok = [pm scheduleCloneCurrentWithName:name isolateGC:[pm defaultIsolateGC]];
+        if (ok) {
+            [self performCleanRestartWithMessage:@"副本已安排！正在退出，重开游戏即进入副本"];
+        } else {
+            [self showToast:@"复制存档失败"];
+        }
+    }]];
+    [[self topViewController] presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)onSwitchSlotTap:(UIButton *)sender {
+    CMProfileManager *pm = [CMProfileManager shared];
+    NSArray<NSDictionary *> *slots = [pm allSlots];
+    if (sender.tag < 0 || sender.tag >= (NSInteger)slots.count) return;
+    NSDictionary *target = slots[sender.tag];
+    NSString *tid   = target[@"id"];
+    NSString *tname = target[@"name"] ?: tid;
+
+    UIAlertController *ac = [UIAlertController
+        alertControllerWithTitle:[NSString stringWithFormat:@"切换到「%@」", tname]
+                         message:@"系统将先自动保存当前进度，再切换到目标存档。\n确认后游戏将自动退出，请重新点击桌面图标打开即进入目标进度。"
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"保存并切换"
+                                           style:UIAlertActionStyleDefault
+                                         handler:^(UIAlertAction * _Nonnull action) {
+        BOOL ok = [pm scheduleSwitchToSlot:tid];
+        if (ok) {
+            [self performCleanRestartWithMessage:[NSString stringWithFormat:@"已安排切换至「%@」，重开游戏即生效", tname]];
+        } else {
+            [self showToast:@"目标槽位尚未有备份文件，无法切换"];
+        }
+    }]];
+    [[self topViewController] presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)onBackupCurrentSlotTap:(UIButton *)sender {
+    CMProfileManager *pm = [CMProfileManager shared];
+    NSString *aid = [pm activeSlotId];
+    BOOL ok = [pm backupCurrentLiveStateToSlot:aid];
+    [self rebuildSavesPage];
+    [self showToast:ok ? @"当前进度已立即落盘并快照备份成功" : @"备份失败，请稍后重试"];
+}
+
+- (void)onRenameSlotTap:(UIButton *)sender {
+    CMProfileManager *pm = [CMProfileManager shared];
+    NSArray<NSDictionary *> *slots = [pm allSlots];
+    if (sender.tag < 0 || sender.tag >= (NSInteger)slots.count) return;
+    NSDictionary *slot = slots[sender.tag];
+    NSString *sid = slot[@"id"];
+    NSString *oldName = slot[@"name"] ?: sid;
+
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"重命名存档"
+                                                                message:nil
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.text = oldName;
+    }];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"保存"
+                                           style:UIAlertActionStyleDefault
+                                         handler:^(UIAlertAction * _Nonnull action) {
+        NSString *n = [ac.textFields.firstObject.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (n.length > 0 && [pm renameSlot:sid toName:n]) {
+            [self rebuildSavesPage];
+            [self showToast:[NSString stringWithFormat:@"已改名为「%@」", n]];
+        }
+    }]];
+    [[self topViewController] presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)onToggleSlotGCTap:(UIButton *)sender {
+    CMProfileManager *pm = [CMProfileManager shared];
+    NSArray<NSDictionary *> *slots = [pm allSlots];
+    if (sender.tag < 0 || sender.tag >= (NSInteger)slots.count) return;
+    NSString *sid = slots[sender.tag][@"id"];
+    [pm toggleIsolateGCForSlot:sid];
+    [self rebuildSavesPage];
+    [self showToast:@"已切换该槽位 GameCenter 隔离 (重启后完全生效)"];
+}
+
+- (void)onDeleteSlotTap:(UIButton *)sender {
+    CMProfileManager *pm = [CMProfileManager shared];
+    NSArray<NSDictionary *> *slots = [pm allSlots];
+    if (sender.tag < 0 || sender.tag >= (NSInteger)slots.count) return;
+    NSDictionary *slot = slots[sender.tag];
+    NSString *sid = slot[@"id"];
+    NSString *sname = slot[@"name"] ?: sid;
+
+    UIAlertController *ac = [UIAlertController
+        alertControllerWithTitle:[NSString stringWithFormat:@"删除存档「%@」？", sname]
+                         message:@"删除后该槽位本地备份不可恢复，是否继续？"
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"确认删除"
+                                           style:UIAlertActionStyleDestructive
+                                         handler:^(UIAlertAction * _Nonnull action) {
+        if ([pm deleteSlot:sid]) {
+            [self rebuildSavesPage];
+            [self showToast:[NSString stringWithFormat:@"已删除存档「%@」", sname]];
+        } else {
+            [self showToast:@"无法删除当前运行中的存档"];
+        }
+    }]];
+    [[self topViewController] presentViewController:ac animated:YES completion:nil];
 }
 
 // ================= Stealth Hide / Show =================
@@ -728,9 +2056,11 @@ static inline int64_t CMApplyValue(const char *key, int64_t amount, BOOL setMode
     self.togglesPage.hidden   = (idx != 0);
     self.resourcesPage.hidden = (idx != 1);
     self.kitsPage.hidden      = (idx != 2);
+    self.savesPage.hidden     = (idx != 3);
     [self.amountField resignFirstResponder];
     [self.customKeyField resignFirstResponder];
     if (idx == 1) [self refreshStatus];
+    if (idx == 3) [self rebuildSavesPage];
 }
 
 - (void)onToggleSwitch:(UISwitch *)sw {
@@ -754,7 +2084,6 @@ static inline int64_t CMApplyValue(const char *key, int64_t amount, BOOL setMode
 
 - (void)onAllTogglesOn {
     for (UISwitch *sw in self.switches) {
-        // Keep Safe Zero-Spend ON; skip 10x Gain by default for anti-ban safety
         BOOL on = (sw.tag != kFlagGain10x);
         [sw setOn:on animated:YES];
         [self setFlagByte:sw.tag value:(on ? 1 : 0) persist:YES];
@@ -813,6 +2142,8 @@ static inline int64_t CMApplyValue(const char *key, int64_t amount, BOOL setMode
         [self.floatButton.superview bringSubviewToFront:self.floatButton];
         if (self.tabControl.selectedSegmentIndex == 1) {
             [self refreshStatus];
+        } else if (self.tabControl.selectedSegmentIndex == 3) {
+            [self rebuildSavesPage];
         }
     } else {
         [self.amountField resignFirstResponder];
@@ -969,10 +2300,19 @@ static inline int64_t CMApplyValue(const char *key, int64_t amount, BOOL setMode
 
 __attribute__((constructor))
 static void CoreMetricsInit(void) {
-    [[CMOverlayController shared] restoreSavedFlags];
-    // Zero in-memory cheater flags immediately on boot
-    volatile uint8_t *cf = (volatile uint8_t *)(MainImageSlide() + kVA_CheaterFlags);
-    cf[0] = 0; cf[1] = 0; cf[2] = 0;
+    @autoreleasepool {
+        // 1. Commit any pending New-Game / Slot-Switch / Clone transaction BEFORE main()
+        //    and install per-slot IDFV & GameCenter isolation hooks.
+        [[CMProfileManager shared] bootstrapAndCommitPendingOnLaunch];
+
+        // 2. Restore toggle flags from isolated mod_prefs.plist
+        [[CMOverlayController shared] restoreSavedFlags];
+
+        // 3. Zero in-memory cheater flags immediately on boot
+        volatile uint8_t *cf = (volatile uint8_t *)(MainImageSlide() + kVA_CheaterFlags);
+        cf[0] = 0; cf[1] = 0; cf[2] = 0;
+    }
+
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         [[CMOverlayController shared] installOverlay];
