@@ -693,7 +693,7 @@ static inline void CMCallGetFactoriesVec(void *factoryMgr, CMFactoryStrVec *outV
     register CMFactoryStrVec *r_x8 __asm__("x8") = outVec;
     register uintptr_t r_fn __asm__("x9") = fnAddr;
     __asm__ volatile(
-        "blr %[fn]"
+        "blr x9"
         : "+r"(r_x0), "+r"(r_x8), "+r"(r_fn)
         :
         : "x1", "x2", "x3", "x4", "x5", "x6", "x7",
