@@ -899,6 +899,45 @@ static inline NSInteger CMNativeMaxSeasonPassOnGameThread(void) {
     return affected;
 }
 
+static inline NSInteger CMNativeActivateGoldenPassOnlyOnGameThread(void) {
+    uintptr_t slide = MainImageSlide();
+    FnSPEnsureList fnEnsure = (FnSPEnsureList)(slide + kVA_SPEnsureList);
+    fnEnsure();
+
+    uintptr_t listAddr = slide + kVA_ActiveSPList;
+    uint8_t *const *arr = *(uint8_t *const *const *)(listAddr + 0);
+    uint64_t count      = *(const uint64_t *)(listAddr + 8);
+    if (!arr || count == 0 || count > 32) return 0;
+
+    FnSPIsRunning      fnRun = (FnSPIsRunning)(slide + kVA_SPIsRunning);
+    FnSPActivateTicket fnAct = (FnSPActivateTicket)(slide + kVA_SPActivateTicket);
+
+    NSInteger affected = 0;
+    for (uint64_t i = 0; i < count; i++) {
+        uint8_t *entry = arr[i];
+        if (!entry || !fnRun(entry)) continue;
+        uint8_t *spData = *(uint8_t **)(entry + 0x1E8);
+        if (!spData) continue;
+
+        uint8_t *lockObj = spData + 0x58;
+        uintptr_t *vtbl  = *(uintptr_t **)lockObj;
+        if (vtbl) {
+            intptr_t adj = (intptr_t)vtbl[0];
+            using FnRefOp = void (*)(void *);
+            FnRefOp fnLock   = (FnRefOp)vtbl[0x48 / 8];
+            FnRefOp fnUnlock = (FnRefOp)vtbl[0x50 / 8];
+            if (fnLock) fnLock(lockObj + adj);
+            if (spData[0x320] == 0) {
+                fnAct(spData, false, false);
+            }
+            affected++;
+            if (fnUnlock) fnUnlock(lockObj + adj);
+        }
+    }
+    if (affected > 0) CMMarkGameInfoDirty();
+    return affected;
+}
+
 static inline BOOL CMNativeRefreshProfileUnlocksOnGameThread(void) {
     uintptr_t slide = MainImageSlide();
     void *prof = *(void *volatile *)(slide + kVA_ProfilePtrSlot);
@@ -961,10 +1000,23 @@ static void CMInitGameThreadQueue(void) {
 
 static void CMRequestOverlayFromGameThread(void);
 
+static volatile BOOL gBootAutoSyncedProfile = NO;
+static volatile BOOL gBootAutoSyncedGolden  = NO;
+
 static void CMGameThreadTick(void) {
     uint32_t tick = ++gGameThreadTickCount;
     if (tick == 1) {
         CMRequestOverlayFromGameThread();
+    }
+    if (!gBootAutoSyncedProfile && *CMFlagSlotPtr(kFlagAllProfile) && CMIsGameLoaded()) {
+        if (CMNativeRefreshProfileUnlocksOnGameThread()) {
+            gBootAutoSyncedProfile = YES;
+        }
+    }
+    if (!gBootAutoSyncedGolden && *CMFlagSlotPtr(kFlagGoldenPass) && CMIsGameLoaded()) {
+        if (CMNativeActivateGoldenPassOnlyOnGameThread() > 0) {
+            gBootAutoSyncedGolden = YES;
+        }
     }
     NSArray<dispatch_block_t> *batch = nil;
     [gGameQueueLock lock];
@@ -2364,7 +2416,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     [panel addSubview:header];
 
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(14, 9, w - 92, 22)];
-    title.text = @"Township 41.1.0 v6.3 国服全效版";
+    title.text = @"Township 41.1.0 v6.4 全功能精修版";
     title.textColor = [UIColor whiteColor];
     title.font = [UIFont boldSystemFontOfSize:14.0];
     [header addSubview:title];
@@ -2716,7 +2768,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     toast.textColor = [UIColor colorWithRed:1.0 green:0.86 blue:0.40 alpha:1.0];
     toast.font = [UIFont monospacedSystemFontOfSize:10.5 weight:UIFontWeightMedium];
     toast.textAlignment = NSTextAlignmentCenter;
-    toast.text = @"v6.3 Ready | 41.1.0独立置顶窗: 99%全速/满级/通行证/全头像框";
+    toast.text = @"v6.4 Ready | 0元购/无限体力道具能量/全厂冶炼99%/全皮肤资料全效";
     self.toastLabel = toast;
     [panel addSubview:toast];
 
@@ -3174,11 +3226,37 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
         } else {
             [self showToast:@"0元购已关 (恢复真实余额检查)"];
         }
+    } else if (sw.tag == kFlagInfLives) {
+        [self showToast:sw.isOn ? @"已开启官方原生 ∞ 无限体力 (0体力照常进关且不扣)" : @"已关闭无限体力"];
+    } else if (sw.tag == kFlagFreeBoosters) {
+        [self showToast:sw.isOn ? @"已开三消无限免费道具 (局前+局内0库存免费无限用)" : @"已关闭三消免费道具"];
+    } else if (sw.tag == kFlagInfExpEnergy) {
+        [self showToast:sw.isOn ? @"已开探险无限能量 (0能量直接砍任意障碍·不污档)" : @"已关闭探险无限能量"];
+    } else if (sw.tag == kFlagUnlimPop) {
+        [self showToast:sw.isOn ? @"已解锁人口上限99.9万 + 免人口建厂/扩地/建田" : @"已恢复真实人口限制"];
+    } else if (sw.tag == kFlagSpeedIsland && sw.isOn) {
+        CMEnqueueOnGameThread(^{
+            NSInteger n = CMNativeSpeedUpInFlightShipsOnGameThread();
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self showToast:[NSString stringWithFormat:@"海岛99%%秒返航已开 (新发船3秒 + 在途%ld岛已秒返)", (long)n]];
+            });
+        }, ^{
+            [self showToast:@"海岛99%秒返航已开 (发船即3秒返航)"];
+        });
+    } else if (sw.tag == kFlagGoldenPass && sw.isOn) {
+        CMEnqueueOnGameThread(^{
+            NSInteger n = CMNativeActivateGoldenPassOnlyOnGameThread();
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self showToast:n > 0 ? @"黄金通行证已原生激活 + 全特权生效 (直接领黄金奖励!)" : @"黄金通行证全特权已开 (进城自动激活黄金券)"];
+            });
+        }, ^{
+            [self showToast:@"黄金通行证全特权已开 (进城自动激活)"];
+        });
     } else if (sw.tag == kFlagAllProfile && sw.isOn) {
         CMEnqueueOnGameThread(^{
             BOOL refreshed = CMNativeRefreshProfileUnlocksOnGameThread();
             dispatch_async(dispatch_get_main_queue(), ^{
-                [self showToast:refreshed ? @"全头像/头像框/彩字/徽章已立即原生解锁！" : @"全资料解锁已开 (打开个人资料页即全亮)"];
+                [self showToast:refreshed ? @"全头像/头像框/招牌/彩字/徽章已立即原生解锁！" : @"全资料解锁已开 (打开个人资料页即全亮)"];
             });
         }, ^{
             [self showToast:@"全资料解锁已开 (进城打开资料页即全亮)"];
@@ -3202,7 +3280,12 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
         [sw setOn:on animated:YES];
         [self setFlagByte:sw.tag value:(on ? 1 : 0) persist:YES];
     }
-    [self showToast:@"v6.0 黑科技推荐全开 (99%全系加速+直升机10x+通行证+皮肤+0元购)"];
+    CMEnqueueOnGameThread(^{
+        CMNativeActivateGoldenPassOnlyOnGameThread();
+        CMNativeSpeedUpInFlightShipsOnGameThread();
+        CMNativeRefreshProfileUnlocksOnGameThread();
+    }, nil);
+    [self showToast:@"v6.4 全功能推荐全开 (0元购+全系加速+无限体力道具能量+全皮肤资料)"];
 }
 
 - (void)onAllTogglesOff {

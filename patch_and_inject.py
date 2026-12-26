@@ -83,6 +83,22 @@ ORIG_INSNS = {
     0x223C188: [0x394382A8],
     0x223C274: [0x394142A8],
     0x27A034C: [0xBD002000],
+    # v6.4 All-Features Deep Fix sites (15 additional verified ARM64 hooks)
+    0x20F8E14: [0xD10183FF],
+    0x32804CC: [0xA9BD57F6],
+    0x4791D94: [0xD10143FF],
+    0x4BC551C: [0x1E212800],
+    0x340A840: [0xA9BF7BFD],
+    0x27193F0: [0xBD415260],
+    0x1D5367C: [0xD101C3FF],
+    0x27BB7D8: [0xD101C3FF],
+    0x2233290: [0xA9BE4FF4],
+    0x2232CEC: [0xD10703FF],
+    0x22397A4: [0xD10383FF],
+    0x26B0C18: [0x394C8268],
+    0x26B11E4: [0x394C8008],
+    0x26B65D4: [0x394C8268],
+    0x26B67A8: [0x394C8288],
     # Resign compat sites (7 sites in CN build)
     0x34BF018: [0xD10203FF, 0x6D0223E9],
     0x34BEFEC: [0xA9BE4FF4, 0xA9017BFD],
@@ -202,6 +218,10 @@ def enc_adr(pc: int, target_va: int, rd: int) -> int:
 
 def enc_ldrb_uimm(rt: int, rn: int, imm12: int) -> int:
     return 0x39400000 | ((imm12 & 0xFFF) << 10) | (rn << 5) | rt
+
+
+def enc_add_x_imm(rd: int, rn: int, imm12: int) -> int:
+    return 0x91000000 | ((imm12 & 0xFFF) << 10) | (rn << 5) | rd
 
 
 def enc_cmp_w_imm(rn: int, imm12: int) -> int:
@@ -537,15 +557,77 @@ def apply_toggleable_trampolines(macho: bytearray) -> None:
         struct.pack_into("<I", macho, hook_foff, enc_b(hook_va, tramp_va))
         print(f"[TOGGLE #{flag_idx:2d}] {name:28s} @ {hex(hook_va)} -> cave {hex(tramp_va)}")
 
+    def hook_moves_pending_no_dec(name: str, hook_foff: int, flag_idx: int, orig_u32: int) -> None:
+        """
+        At Collapse::MovesCounter::AddMoves delayed branch (0x104BC551C):
+          orig: fadd s0, s0, s1 (0x1E212800), where s0=delta, s1=pendingMoves (+0x30)
+        When flag != 0 and s0 < 0.0 -> keep s0 = s1 (fmov s0, s1 = 0x1E204020) so pending never decreases.
+        """
+        hook_va = BASE_VA + hook_foff
+        cur = struct.unpack_from("<I", macho, hook_foff)[0]
+        if cur != orig_u32:
+            raise RuntimeError(f"Mismatch @ {hex(hook_va)} ({name}): expected {hex(orig_u32)}, got {hex(cur)}")
+        pc = cursor_va
+        ret_va = hook_va + 4
+        tramp = [
+            enc_adrp(pc, FLAG_TABLE_VA, 16),        # +0
+            enc_ldrb_uimm(16, 16, flag_idx),        # +4
+            enc_cbz(16, 3, nz=False),               # +8  if flag == 0 -> +20 (orig)
+            0x1E202008,                             # +12 fcmp s0, #0.0
+            enc_bcond(COND_LT, 3),                  # +16 if s0 < 0.0 -> +28 (keep s1)
+            orig_u32,                               # +20 fadd s0, s0, s1
+            enc_b(pc + 24, ret_va),                 # +24
+            0x1E204020,                             # +28 fmov s0, s1
+            enc_b(pc + 32, ret_va),                 # +32
+        ]
+        tramp_va = emit(tramp)
+        struct.pack_into("<I", macho, hook_foff, enc_b(hook_va, tramp_va))
+        print(f"[TOGGLE #{flag_idx:2d}] {name:28s} @ {hex(hook_va)} -> cave {hex(tramp_va)}")
+
+    def hook_factory_timer_99(name: str, hook_foff: int, flag_off: int, orig_u32: int) -> None:
+        """
+        At FactoryTimer::Recalc convergence (0x1027193F0: ldr s0, [x19, #0x150]):
+        Covers ALL 40 factories + all 3 foundries (including [x19+0x1b0] != 0 non-SP paths).
+        Executes orig ldr s0, then if flag[flag_off] != 0 and s0 > 2.0f -> s0 = max(1.0f, s0 * 0.01f).
+        """
+        hook_va = BASE_VA + hook_foff
+        cur = struct.unpack_from("<I", macho, hook_foff)[0]
+        if cur != orig_u32:
+            raise RuntimeError(f"Mismatch @ {hex(hook_va)} ({name}): expected {hex(orig_u32)}, got {hex(cur)}")
+        pc = cursor_va
+        ret_va = hook_va + 4
+        tramp = [
+            orig_u32,                               # +0  ldr s0, [x19, #0x150]
+            enc_adrp(pc + 4, FLAG_TABLE_VA, 16),    # +4  adrp x16, FLAG_TABLE_VA
+            enc_ldrb_uimm(16, 16, flag_off),        # +8  ldrb w16, [x16, #flag_off]
+            enc_cbz(16, 10, nz=False),              # +12 cbz  w16, +52 (ret_va)
+            0x1E201010,                             # +16 fmov s16, #2.0
+            0x1E302000,                             # +20 fcmp s0, s16
+            enc_bcond(0xD, 7),                      # +24 b.le +52 (COND_LE=0xD)
+            0x529AE151,                             # +28 movz w17, #0xd70a
+            0x72A78471,                             # +32 movk w17, #0x3c23, lsl #16 (0.01f)
+            0x1E270230,                             # +36 fmov s16, w17
+            0x1E300800,                             # +40 fmul s0, s0, s16
+            0x1E2E1010,                             # +44 fmov s16, #1.0
+            0x1E306800,                             # +48 fmaxnm s0, s0, s16
+            enc_b(pc + 52, ret_va),                 # +52 b ret_va
+        ]
+        tramp_va = emit(tramp)
+        struct.pack_into("<I", macho, hook_foff, enc_b(hook_va, tramp_va))
+        print(f"[TOGGLE +{hex(flag_off)}] {name:28s} @ {hex(hook_va)} -> cave {hex(tramp_va)}")
+
     def hook_free_shop_getint(name: str, hook_foff: int, flag_idx: int, orig_u32: int) -> None:
         """
-        At DataMap::GetInt epilogue (0x1020B22A4):
+        v6.4 Precision DataMap::GetInt epilogue hook @ 0x1027B364C:
           orig: ldp x29, x30, [sp, #0x30] (0xA9437BFD)
           At entry: x0 = actual value, x20 = const char* key, [sp+0x38] = caller LR.
-        When Flag #10 (Free Shop) == 1:
-          - Bypass if caller LR is outside main binary __TEXT (0x100000000..0x106D44000) -> preserves real UI readout in dylib
-          - Bypass if caller LR is inside GameInfo internal mutation range (0x103418000..0x103425000) -> prevents save pollution!
-          - Byte-by-byte NUL-safe match for "money\\0" (floor 9,999,999) or "moneyCash\\0" (floor 999,999)
+        Handles BOTH:
+          - Flag #10 (FreeShop): "money\\0" -> floor 9,999,999; "moneyCash\\0" -> floor 999,999.
+            Only excludes the exact 4 GameInfo write-back sites (AddCoins/SpendCoins-write/AddCash/SpendCash-write)
+            so EVERY shop/build/speedup/expansion/market check works even at 0 balance without polluting save!
+          - Flag #13 (InfExpEnergy): "expeditionEnergy\\0" -> floor 9,999.
+            Only excludes Expedition::AddEnergy & SpendEnergy write-back sites so all 100+ obstacle/UI checks pass!
+        Always bypasses callers outside main binary [BASE_VA, CODE_CAVE_VA) so dylib CMGetInt reads true values.
         """
         hook_va = BASE_VA + hook_foff
         cur = struct.unpack_from("<I", macho, hook_foff)[0]
@@ -555,8 +637,8 @@ def apply_toggleable_trampolines(macho: bytearray) -> None:
         pc = cursor_va
         ret_va = hook_va + 4
 
-        # Build with symbolic labels for zero offset errors
         insns: list[tuple] = []
+        labels: dict[str, int] = {}
 
         def emit_op(word: int) -> None:
             insns.append(("raw", word))
@@ -564,45 +646,60 @@ def apply_toggleable_trampolines(macho: bytearray) -> None:
         def emit_br(kind: str, label: str, arg1=0, arg2=0) -> None:
             insns.append((kind, label, arg1, arg2))
 
-        labels: dict[str, int] = {}
-
         def mark(label: str) -> None:
             labels[label] = len(insns)
 
-        # 0) Check Flag #10
+        def emit_load_va_x16(va: int) -> None:
+            emit_op(enc_adrp(pc + len(insns) * 4, va & ~0xFFF, 16))
+            lo = va & 0xFFF
+            if lo:
+                emit_op(enc_add_x_imm(16, 16, lo))
+
+        def emit_excl_range(lo_va: int, hi_va: int, next_lbl: str) -> None:
+            emit_load_va_x16(lo_va)
+            emit_op(0xEB10023F)  # cmp x17, x16
+            emit_br("bcond", next_lbl, COND_LO)
+            emit_load_va_x16(hi_va)
+            emit_op(0xEB10023F)  # cmp x17, x16
+            emit_br("bcond", "done", COND_LO)
+            mark(next_lbl)
+
+        # 0) Null-check key pointer x20 and quick first-byte dispatch ('m' or 'e')
+        emit_br("cbz64", "done", 20, False)
+        emit_op(enc_ldrb_uimm(16, 20, 0))
+        emit_op(enc_cmp_w_imm(16, ord("m")))
+        emit_br("bcond", "maybe_money", COND_EQ)
+        emit_op(enc_cmp_w_imm(16, ord("e")))
+        emit_br("bcond", "maybe_energy", COND_EQ)
+        emit_br("b", "done")
+
+        # ===== Branch A: "money" / "moneyCash" (Flag #10 FreeShop) =====
+        mark("maybe_money")
         emit_op(enc_adrp(pc + len(insns) * 4, FLAG_TABLE_VA, 16))
         emit_op(enc_ldrb_uimm(16, 16, flag_idx))
         emit_br("cbz", "done", 16, False)
 
-        # 1) Null-check key pointer x20
-        emit_br("cbz64", "done", 20, False)
-
-        # 2) Check caller LR = [sp, #0x38] in x17
+        # Caller LR must be inside main binary [BASE_VA, CODE_CAVE_VA)
         emit_op(0xF9401FF1)                                         # ldr x17, [sp, #0x38]
-        # Must be >= BASE_VA (slided) and < CODE_CAVE_VA (slided)
-        emit_op(enc_adrp(pc + len(insns) * 4, BASE_VA, 16))
-        emit_op(0xEB10023F)                                         # cmp x17, x16
+        emit_load_va_x16(BASE_VA)
+        emit_op(0xEB10023F)
         emit_br("bcond", "done", COND_LO)
-        emit_op(enc_adrp(pc + len(insns) * 4, CODE_CAVE_VA, 16))
-        emit_op(0xEB10023F)                                         # cmp x17, x16
+        emit_load_va_x16(CODE_CAVE_VA)
+        emit_op(0xEB10023F)
         emit_br("bcond", "done", COND_HS)
 
-        # Skip if LR is inside GameInfo internal range [0x103425000, 0x103432000)
-        emit_op(enc_adrp(pc + len(insns) * 4, 0x103425000, 16))
-        emit_op(0xEB10023F)                                         # cmp x17, x16
-        emit_br("bcond", "check_key", COND_LO)
-        emit_op(enc_adrp(pc + len(insns) * 4, 0x103432000, 16))
-        emit_op(0xEB10023F)                                         # cmp x17, x16
-        emit_br("bcond", "done", COND_LO)
+        # Precision-exclude ONLY the 4 exact write-back read ranges (verified in 41.1.0 CN):
+        emit_excl_range(0x10342997C, 0x103429E00, "m_ex1")          # AddCoins write-back
+        emit_excl_range(0x10342AC80, 0x10342AE80, "m_ex2")          # SpendCoins write-back
+        emit_excl_range(0x10342BE7C, 0x10342C200, "m_ex3")          # AddCash write-back
+        emit_excl_range(0x10342D400, 0x10342D600, "m_ex4")          # SpendCash write-back
 
-        # 3) Byte-by-byte NUL-safe match: "money"
-        mark("check_key")
-        for idx_ch, ch in enumerate(b"money"):
+        # Byte-by-byte match "oney" (byte[0]=='m' already verified)
+        for idx_ch, ch in enumerate(b"oney", start=1):
             emit_op(enc_ldrb_uimm(16, 20, idx_ch))
             emit_op(enc_cmp_w_imm(16, ch))
             emit_br("bcond", "done", COND_NE)
 
-        # Check byte[5]: '\0' -> "money"; 'C' -> check "ash\0"
         emit_op(enc_ldrb_uimm(16, 20, 5))
         emit_br("cbz", "is_coins", 16, False)
         emit_op(enc_cmp_w_imm(16, ord("C")))
@@ -623,6 +720,36 @@ def apply_toggleable_trampolines(macho: bytearray) -> None:
         mark("is_coins")
         emit_op(0x5292CFF0)                                         # movz w16, #0x967f
         emit_op(0x72A01310)                                         # movk w16, #0x98, lsl #16
+        emit_op(0xEB10001F)                                         # cmp x0, x16
+        emit_op(0x9A90A000)                                         # csel x0, x0, x16, ge
+        emit_br("b", "done")
+
+        # ===== Branch B: "expeditionEnergy" (Flag #13 InfExpEnergy) =====
+        mark("maybe_energy")
+        emit_op(enc_adrp(pc + len(insns) * 4, FLAG_TABLE_VA, 16))
+        emit_op(enc_ldrb_uimm(16, 16, 13))
+        emit_br("cbz", "done", 16, False)
+
+        emit_op(0xF9401FF1)                                         # ldr x17, [sp, #0x38]
+        emit_load_va_x16(BASE_VA)
+        emit_op(0xEB10023F)
+        emit_br("bcond", "done", COND_LO)
+        emit_load_va_x16(CODE_CAVE_VA)
+        emit_op(0xEB10023F)
+        emit_br("bcond", "done", COND_HS)
+
+        # Exclude Expedition::AddEnergy & SpendEnergy write-back sites
+        emit_excl_range(0x101175800, 0x101175930, "e_ex1")
+        emit_excl_range(0x101175A3C, 0x101175BC8, "e_ex2")
+
+        # Byte-by-byte match "xpeditionEnergy\0" (byte[0]=='e' already verified)
+        for idx_ch, ch in enumerate(b"xpeditionEnergy\x00", start=1):
+            emit_op(enc_ldrb_uimm(16, 20, idx_ch))
+            emit_op(enc_cmp_w_imm(16, ch))
+            emit_br("bcond", "done", COND_NE)
+
+        # Floor expeditionEnergy at 9,999 (0x270F)
+        emit_op(0x5284E1F0)                                         # movz w16, #0x270f
         emit_op(0xEB10001F)                                         # cmp x0, x16
         emit_op(0x9A90A000)                                         # csel x0, x0, x16, ge
 
@@ -936,7 +1063,7 @@ def apply_toggleable_trampolines(macho: bytearray) -> None:
     hook_dual_mode_spend("SpendCoins HUD delta #2",    0x342ADD8, 1,  0x1B0AFD29, 0x2A1F03E9, 0x1B0A7D29)
     hook_dual_mode_spend("SpendCash  HUD delta",       0x342D450, 0,  0x4B1403F7, 0x2A1F03F7, 0x2A1403F7)
 
-    # ===== v6.0/v6.1/v6.2: Black-Tech 99% Speedups, 1000% Heli Coins, SeasonPass, Skins & Real Profile Unlocks =====
+    # ===== v6.0/v6.1/v6.2/v6.4: Black-Tech 99% Speedups, 1000% Heli Coins, SeasonPass, Skins & Real Profile Unlocks =====
     # C++ dynamic dispatch bridges for all SP_Boost* perks (harvest/farms/build/factory/train/air/heli/market)
     hook_c_int_override("SP::IsBoostActive",           0x2F039FC, 0x40, 0xA9BC5FF8)
     hook_c_int_override("SP::GetBoostLevel",           0x2F03D48, 0x48, 0xD101C3FF)
@@ -944,13 +1071,33 @@ def apply_toggleable_trampolines(macho: bytearray) -> None:
     hook_c_double_override("SP::GetBoostValueMulti",   0x2F03FE4, 0x50, 0xD10183FF)
     # Train 99% travel speedup (Flag #19 @ +0x23 -> GetTrainTimeMult returns 0.01f regardless of season cfg)
     hook_ret_float_001("Train99Speedup (GetTimeMult)", 0x239FF3C, 0x23, 0xD101C3FF)
-    # Island ship 99% travel speedup (Flag #20 @ +0x24)
+    # Island ship 99% travel speedup (Flag #20 @ +0x24: BOTH GetTravelTime=3s + Ship::SetTimer 99%)
+    hook_ret_const32("IslandGetTravelTime (3s)",       0x1D5367C, 0x24, 0xD101C3FF, 3)
     hook_ship_speed99("IslandShip99Speedup",           0x27A034C, 0x24, 0xBD002000)
-    # Golden Pass live unlock (Flag #22 @ +0x26)
+    # Factory + Foundry convergence 99% speedup (Flag #18 @ +0x22 -> covers all 40 factories & 3 foundries)
+    hook_factory_timer_99("FactoryAll99Speedup",       0x27193F0, 0x22, 0xBD415260)
+    # Official native Unlimited Lives (Flag #7 -> GetInfiniteLivesTime returns 3600s, play even at 0 lives!)
+    hook_ret_const32("NativeUnlimitedLives (3600s)",   0x20F8E14, 7,    0xD10183FF, 3600)
+    # Match-3 Pending Moves no-decrease (Flag #11 -> completes full MovesCounter protection)
+    hook_moves_pending_no_dec("Match3MovesPending",    0x4BC551C, 11,   0x1E212800)
+    # Match-3 Pre-Game + In-Game Unlimited Boosters (Flag #12 -> mute Spend + native 3600s unlimited timer)
+    hook_mute_void("Match3BoostSpend (mute)",          0x32804CC, 12,   0xA9BD57F6)
+    hook_ret_const32("M3UnlimBoosterTime (3600s)",     0x4791D94, 12,   0xD10143FF, 3600)
+    # Town Residents Requirement Bypass (Flag #15 -> GetResidents returns 500,000 < 999,999 cap, unlocks all factories/land/fields!)
+    hook_ret_const32("UnlimitedTownResidents (500k)",  0x340A840, 15,   0xA9BF7BFD, 500000)
+    # Golden Pass live unlock (Flag #22 @ +0x26: wrapper + all 4 direct [spData+0x320] reward/claim checks!)
     hook_ret_const32("SeasonPassGoldenTicket",         0x2605E3C, 0x26, 0xF9402C08, 1)
-    # All Skins live unlock (Flag #23 @ +0x27)
+    hook_single_insn("SP::GoldTicketDirect #1",        0x26B0C18, 0x26, 0x394C8268, 0x52800028)
+    hook_single_insn("SP::GoldTicketDirect #2",        0x26B11E4, 0x26, 0x394C8008, 0x52800028)
+    hook_single_insn("SP::GoldTicketDirect #3",        0x26B65D4, 0x26, 0x394C8268, 0x52800028)
+    hook_single_insn("SP::GoldTicketDirect #4",        0x26B67A8, 0x26, 0x394C8288, 0x52800028)
+    # All Skins live unlock (Flag #23 @ +0x27: BOTH IsSkinOwned + IsSkinAvailable so skins equip & persist!)
     hook_ret_const32("SkinManager::IsSkinOwned",       0x27BB730, 0x27, 0xD10103FF, 1)
-    # Capture PlayerProfile* singleton @ RefreshAllUnlocks (0x10223BDD8 -> slot +0x58)
+    hook_ret_const32("SkinManager::IsSkinAvailable",   0x27BB7D8, 0x27, 0xD101C3FF, 1)
+    # Capture PlayerProfile* singleton reliably at Load / Save / InitUI / RefreshAllUnlocks (-> slot +0x58)
+    hook_capture_x0_ptr("Profile::CaptureAtLoad",      0x2233290, 0x58, 0xA9BE4FF4)
+    hook_capture_x0_ptr("Profile::CaptureAtSave",      0x2232CEC, 0x58, 0xD10703FF)
+    hook_capture_x0_ptr("Profile::CaptureAtInitUI",    0x22397A4, 0x58, 0xD10383FF)
     hook_capture_x0_ptr("Profile::CaptureSingleton",   0x223BDD8, 0x58, 0xA9BE4FF4)
     # Real All Profile Unlocks: Frames / Avatars / Signs / Badges / Colored Styles (Flag #24 @ +0x28)
     hook_branch_if_flag("Profile::UnlockAllFrames",    0x223BEC8, 0x28, 0x3940A2A8, 0x10223BEE0)
