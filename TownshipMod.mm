@@ -10,82 +10,82 @@
 #import <unistd.h>
 
 // ============================================================================
-// Township (梦想城镇) v41.0.0 (com.playrix.township-ios)
-// All-in-One Ultra Anti-Ban & Black-Tech Ultimate Floating Menu (v6.0)
+// Township (梦想城镇) v41.1.0 CN (com.plrx.township-cn)
+// All-in-One Ultra Anti-Ban & Black-Tech Ultimate Floating Menu (v6.2)
 // Stealth Dylib Name: libCoreMetrics.dylib
 //
-// v6.0 Ultimate Black-Tech Expansion (on top of v5.3 Game-Thread Sync & Multi-Slot):
-//   1. Unified SP_Boost* Engine Bridges (0x102881308 / 0x102881654 / 0x102881850):
+// v6.2 (41.1.0 Full Adaptation on top of v6.1 FullFix):
+//   1. Unified SP_Boost* Engine Bridges (0x102F039FC / 0x102F03D48 / 0x102F03F44 / 0x102F03FE4):
 //      - 99% Harvest & Farms Speedup (Instant Crops & Animals)
 //      - 99% Factory Production Speedup (All 40 Factories)
 //      - 99% Train & Airplane Speedup + 2x Train Materials
 //      - 99% Building Construction Speedup
 //      - 1000% (10x) Helicopter Order Coins Bonus
 //      - Full Golden Pass Perks (2x Market / Mine / Lab / Clover / Clan Help)
-//   2. 99% Island Ship Speedup (Ship::SetTimer @ 0x10209EB98 + in-flight instant boost).
+//   2. 99% Island Ship Speedup (Ship::SetTimer @ 0x1027A034C + in-flight instant boost).
 //   3. Native All 7 Coupons (Load/Dealer/Factory/Train/Island/Expansion/Barn) +1000,
 //      3-Color Gems (gem1/gem2/gem3, no barn space) +1000, Pearls (pearlCounter) +1000.
 //   4. One-Tap Max Level for All 40 Factories + 3 Trains + 4 Islands (IndustryUpgradeManager).
 //   5. Current Season Pass Golden Ticket Activation + Instant Max Points (claim all rewards).
 //   6. Official set_level Real Level Customizer (up to Lv.1100, exact synced exp, anti-ban).
-//   7. Live All Skins Unlock (0x1020BA388) + All Frames/Colored Styles/Badges Unlock.
+//   7. Live All Skins Unlock (0x1027BB730) + All Frames/Avatars/Signs/Badges/Styles Unlock.
 // ============================================================================
 
-static constexpr uintptr_t kVA_GameInfo          = 0x107CE5958ULL;
-static constexpr uintptr_t kVA_GameInfoMap       = 0x107CE5998ULL;
-static constexpr uintptr_t kVA_GameInfoDirty     = 0x107CE5AF0ULL;
-static constexpr uintptr_t kVA_MaterialTableVec  = 0x107CE0AD0ULL; // std::vector<MaterialInfo>, stride 0x140
-static constexpr uintptr_t kVA_ActiveSPList      = 0x107C51A78ULL; // { ptr* begin, uint64_t count }
-static constexpr uintptr_t kVA_IslandsMgrPtr     = 0x107CD24D0ULL;
-static constexpr uintptr_t kVA_FactoryMgrPtr     = 0x107CCB7D0ULL;
-static constexpr uintptr_t kVA_BuildingMgrPtr    = 0x107CD0740ULL;
-static constexpr uintptr_t kVA_SaveGame          = 0x1033E48F4ULL;
-static constexpr uintptr_t kVA_AddCoinsWrap      = 0x1033ECC68ULL;
-static constexpr uintptr_t kVA_AddCashWrap       = 0x1033ECD74ULL;
-static constexpr uintptr_t kVA_AddExperience     = 0x10340DAD8ULL;
-static constexpr uintptr_t kVA_SetExperience     = 0x10341A014ULL;
-static constexpr uintptr_t kVA_SetMaterialCount  = 0x10340E718ULL;
-static constexpr uintptr_t kVA_AddCoupons        = 0x10340EDA8ULL;
-static constexpr uintptr_t kVA_AddBarnCoupon     = 0x10340DED4ULL;
-static constexpr uintptr_t kVA_AddExpandCoupon   = 0x10340E0E8ULL;
-static constexpr uintptr_t kVA_LevelMgrUpdate    = 0x1015CB670ULL;
-static constexpr uintptr_t kVA_LevelMgrExpNext   = 0x1015CFD50ULL;
-static constexpr uintptr_t kVA_BonusObjCtor      = 0x1009308C0ULL;
-static constexpr uintptr_t kVA_CostBufCtor       = 0x102239FD8ULL;
-static constexpr uintptr_t kVA_HasNextUpgrade    = 0x10223A0F8ULL;
-static constexpr uintptr_t kVA_GetFactoryNextUp  = 0x10223BEF8ULL;
-static constexpr uintptr_t kVA_GetTrainNextUp    = 0x10223C20CULL;
-static constexpr uintptr_t kVA_GetIslandNextUp   = 0x10223C39CULL;
-static constexpr uintptr_t kVA_UpgradeFactory    = 0x10223B1BCULL;
-static constexpr uintptr_t kVA_UpgradeTrain      = 0x10223B6BCULL;
-static constexpr uintptr_t kVA_UpgradeIsland     = 0x10223B95CULL;
-static constexpr uintptr_t kVA_PostUpFactory     = 0x10223C888ULL;
-static constexpr uintptr_t kVA_IsHomeIsland      = 0x10068BEF8ULL;
-static constexpr uintptr_t kVA_GetIslandsVec     = 0x100566EF0ULL;
-static constexpr uintptr_t kVA_GetFactoriesVec   = 0x100EB3BBCULL;
-static constexpr uintptr_t kVA_FreeStrVec        = 0x100040A50ULL;
-static constexpr uintptr_t kVA_ShipTimerChanged  = 0x10153A0C4ULL;
-static constexpr uintptr_t kVA_SPEnsureList      = 0x10287F594ULL;
-static constexpr uintptr_t kVA_SPActivateTicket  = 0x101FB0BD8ULL;
-static constexpr uintptr_t kVA_SPAddPoints       = 0x101FBB330ULL;
-static constexpr uintptr_t kVA_SPGetMaxPoints    = 0x101FB75B8ULL;
-static constexpr uintptr_t kVA_SPIsRunning       = 0x101FBBD04ULL;
-static constexpr uintptr_t kVA_ProfRefreshAll    = 0x101A962C4ULL;
-static constexpr uintptr_t kVA_SendUIMessage     = 0x101452D84ULL;
-static constexpr uintptr_t kVA_GetInt            = 0x1020B225CULL;
-static constexpr uintptr_t kVA_SetInt            = 0x1020B2ECCULL;
-static constexpr uintptr_t kVA_SetBool           = 0x1020B3014ULL;
-static constexpr uintptr_t kVA_RemoveKey         = 0x1020B3430ULL;
-static constexpr uintptr_t kVA_GetLevel          = 0x1033D1D34ULL;
-static constexpr uintptr_t kVA_UpdateCashGHash   = 0x10326C29CULL;
-static constexpr uintptr_t kVA_CheaterFlags      = 0x107C6B548ULL;
-static constexpr uintptr_t kVA_FlagTable         = 0x107D36000ULL;
-static constexpr uintptr_t kVA_TickCallbackSlot  = 0x107D36010ULL; // void (*)(void)
-static constexpr uintptr_t kVA_TickPendingFlag   = 0x107D36018ULL; // volatile uint8_t
-static constexpr uintptr_t kVA_SPActiveSlot      = 0x107D36040ULL; // int32_t (*)(const CMCppString *)
-static constexpr uintptr_t kVA_SPLevelSlot       = 0x107D36048ULL; // int32_t (*)(const CMCppString *)
-static constexpr uintptr_t kVA_SPValueSlot       = 0x107D36050ULL; // double  (*)(const CMCppString *, int32_t)
-static constexpr uintptr_t kVA_ProfilePtrSlot    = 0x107D36058ULL; // void *PlayerProfile captured live
+static constexpr uintptr_t kVA_GameInfo          = 0x107CCF858ULL;
+static constexpr uintptr_t kVA_GameInfoMap       = 0x107CCF898ULL;
+static constexpr uintptr_t kVA_GameInfoDirty     = 0x107CCF9E8ULL;
+static constexpr uintptr_t kVA_MaterialTableVec  = 0x107CCDA28ULL; // std::vector<MaterialInfo>, stride 0x140
+static constexpr uintptr_t kVA_ActiveSPList      = 0x107C57810ULL; // { ptr* begin, uint64_t count }
+static constexpr uintptr_t kVA_IslandsMgrPtr     = 0x107CC2068ULL;
+static constexpr uintptr_t kVA_FactoryMgrPtr     = 0x107CB1848ULL;
+static constexpr uintptr_t kVA_BuildingMgrPtr    = 0x107CC0280ULL;
+static constexpr uintptr_t kVA_SaveGame          = 0x1033EFE70ULL;
+static constexpr uintptr_t kVA_AddCoinsWrap      = 0x1033F97E8ULL;
+static constexpr uintptr_t kVA_AddCashWrap       = 0x1033F98F4ULL;
+static constexpr uintptr_t kVA_AddExperience     = 0x10341B490ULL;
+static constexpr uintptr_t kVA_SetExperience     = 0x10342689CULL;
+static constexpr uintptr_t kVA_SetMaterialCount  = 0x10341C0D0ULL;
+static constexpr uintptr_t kVA_AddCoupons        = 0x10341C668ULL;
+static constexpr uintptr_t kVA_AddBarnCoupon     = 0x10341B88CULL;
+static constexpr uintptr_t kVA_AddExpandCoupon   = 0x10341BAA0ULL;
+static constexpr uintptr_t kVA_LevelMgrUpdate    = 0x101E1D1D4ULL;
+static constexpr uintptr_t kVA_LevelMgrExpNext   = 0x101E21B64ULL;
+static constexpr uintptr_t kVA_BonusObjCtor      = 0x1012EBCFCULL;
+static constexpr uintptr_t kVA_CostBufCtor       = 0x10297FDA8ULL;
+static constexpr uintptr_t kVA_HasNextUpgrade    = 0x10297FEC8ULL;
+static constexpr uintptr_t kVA_GetFactoryNextUp  = 0x102981CC8ULL;
+static constexpr uintptr_t kVA_GetTrainNextUp    = 0x102981FDCULL;
+static constexpr uintptr_t kVA_GetIslandNextUp   = 0x10298216CULL;
+static constexpr uintptr_t kVA_UpgradeFactory    = 0x102980F8CULL;
+static constexpr uintptr_t kVA_UpgradeTrain      = 0x10298148CULL;
+static constexpr uintptr_t kVA_UpgradeIsland     = 0x10298172CULL;
+static constexpr uintptr_t kVA_PostUpFactory     = 0x102982658ULL;
+static constexpr uintptr_t kVA_IsHomeIsland      = 0x10027F428ULL;
+static constexpr uintptr_t kVA_GetIslandsVec     = 0x10076053CULL;
+static constexpr uintptr_t kVA_GetFactoriesVec   = 0x100366F38ULL;
+static constexpr uintptr_t kVA_FreeStrVec        = 0x10008B8B0ULL;
+static constexpr uintptr_t kVA_ShipTimerChanged  = 0x101D8F020ULL;
+static constexpr uintptr_t kVA_SPEnsureList      = 0x102F01C88ULL;
+static constexpr uintptr_t kVA_SPActivateTicket  = 0x1026AF7A0ULL;
+static constexpr uintptr_t kVA_SPAddPoints       = 0x1026B9EF0ULL;
+static constexpr uintptr_t kVA_SPGetMaxPoints    = 0x1026B6178ULL;
+static constexpr uintptr_t kVA_SPIsRunning       = 0x1026BA8C4ULL;
+static constexpr uintptr_t kVA_ProfRefreshAll    = 0x10223BDD8ULL;
+static constexpr uintptr_t kVA_SendUIMessage     = 0x101C92248ULL;
+static constexpr uintptr_t kVA_GetInt            = 0x1027B3604ULL;
+static constexpr uintptr_t kVA_SetInt            = 0x1027B4274ULL;
+static constexpr uintptr_t kVA_SetBool           = 0x1027B43BCULL;
+static constexpr uintptr_t kVA_RemoveKey         = 0x1027B47D8ULL;
+static constexpr uintptr_t kVA_GetLevel          = 0x1033DD52CULL;
+static constexpr uintptr_t kVA_UpdateCashGHash   = 0x1001C4F80ULL;
+static constexpr uintptr_t kVA_CheaterFlags      = 0x107BF64D8ULL;
+static constexpr uintptr_t kVA_FlagTable         = 0x107D0E000ULL;
+static constexpr uintptr_t kVA_TickCallbackSlot  = 0x107D0E010ULL; // void (*)(void)
+static constexpr uintptr_t kVA_TickPendingFlag   = 0x107D0E018ULL; // volatile uint8_t
+static constexpr uintptr_t kVA_SPActiveSlot      = 0x107D0E040ULL; // int32_t (*)(const CMCppString *)
+static constexpr uintptr_t kVA_SPLevelSlot       = 0x107D0E048ULL; // int32_t (*)(const CMCppString *)
+static constexpr uintptr_t kVA_SPValueSlot       = 0x107D0E050ULL; // double  (*)(const CMCppString *, int32_t)
+static constexpr uintptr_t kVA_ProfilePtrSlot    = 0x107D0E058ULL; // void *PlayerProfile captured live
 static constexpr int64_t   kShadowXorKey         = 0x1E5D6A06LL;
 
 enum CMFlagIndex : NSInteger {
@@ -251,7 +251,7 @@ static inline void *GameInfoMapPtr(void) {
 
 static inline BOOL CMIsGameLoaded(void) {
     uint8_t *gi = (uint8_t *)GameInfoPtr();
-    return gi && gi[0x98D] != 0;
+    return gi && gi[0x985] != 0;
 }
 
 static inline void CMMarkGameInfoDirty(void) {
@@ -516,7 +516,7 @@ static inline NSInteger CMNativeAddAllEngineMaterialsOnGameThread(int32_t delta)
 static inline void CMNativeSaveGameOnGameThread(void) {
     uint8_t *gi = (uint8_t *)GameInfoPtr();
     if (!gi) return;
-    if (gi[0x98D] != 0 && gi[0x6D5] == 0) {
+    if (gi[0x985] != 0 && gi[0x6CD] == 0) {
         FnSaveGame fn = (FnSaveGame)(MainImageSlide() + kVA_SaveGame);
         fn(gi, 1ULL);
     }
@@ -716,8 +716,8 @@ static inline void CMNativeMaxAllUpgradesOnGameThread(NSInteger *outFactories, N
     if (outIslands)   *outIslands = 0;
 
     uint8_t *gi = (uint8_t *)GameInfoPtr();
-    if (!gi || gi[0x98D] == 0 || gi[0xF4] == 0) return;
-    void *upMgr = *(void **)(gi + 0x700);
+    if (!gi || gi[0x985] == 0 || gi[0xF4] == 0) return;
+    void *upMgr = *(void **)(gi + 0x6F8);
     if (!upMgr) return;
 
     uintptr_t slide = MainImageSlide();
@@ -913,7 +913,7 @@ static inline int32_t CMNativeLevelUpBatchOnGameThread(int32_t targetLevel, int3
     if (targetLevel > 1100) targetLevel = 1100;
     uint8_t *gi = (uint8_t *)GameInfoPtr();
     if (!gi) return 0;
-    void *lvlMgr = *(void **)(gi + 0x6F8);
+    void *lvlMgr = *(void **)(gi + 0x6F0);
     if (!lvlMgr) return CMGetLevel();
 
     uintptr_t slide = MainImageSlide();
@@ -2103,7 +2103,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     [panel addSubview:header];
 
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(14, 9, w - 92, 22)];
-    title.text = @"Township 41.0.0 v6.1 全效防崩版";
+    title.text = @"Township 41.1.0 v6.2 国服全效版";
     title.textColor = [UIColor whiteColor];
     title.font = [UIFont boldSystemFontOfSize:14.0];
     [header addSubview:title];
@@ -2455,7 +2455,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     toast.textColor = [UIColor colorWithRed:1.0 green:0.86 blue:0.40 alpha:1.0];
     toast.font = [UIFont monospacedSystemFontOfSize:10.5 weight:UIFontWeightMedium];
     toast.textAlignment = NSTextAlignmentCenter;
-    toast.text = @"v6.1 Ready | 0闪退全效: 99%全速/满级/通行证/全头像框";
+    toast.text = @"v6.2 Ready | 41.1.0全效: 99%全速/满级/通行证/全头像框";
     self.toastLabel = toast;
     [panel addSubview:toast];
 

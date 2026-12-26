@@ -1,31 +1,21 @@
 #!/usr/bin/env python3
 r"""
-Township (梦想城镇) v41.0.0 IPA Patcher & Stealth Dylib Injector (v6.0 Ultimate Black-Tech Edition).
+Township (梦想城镇) v41.1.0 CN (com.plrx.township-cn) IPA Patcher & Stealth Dylib Injector (v6.2 FullFix Edition).
 
-v5.0 Complete Architecture:
-  1) Permanent Sideload Compatibility, Ultra Anti-Ban Shield & BundleID Spoof (31 verified ARM64 sites):
-     - 9 Resign / Piracy / Jailbreak / AntiDebug / CryptId / Keychain fixes
+v6.2 Complete Architecture (41.1.0 Verified):
+  1) Permanent Sideload Compatibility, Ultra Anti-Ban Shield & BundleID Spoof (29 verified ARM64 sites):
+     - 7 Resign / Piracy / Jailbreak / AntiDebug / Keychain fixes (CN build has no third-party cryptid checks)
      - 21 Anti-Cheat / Anti-Ban / CWv2 Ledger Audit / Network Cutoff / Social Unlock patches
-     - 1 Backend 'Package' BundleID spoof @ 0x101D9D784 -> "com.playrix.township-ios"
-  2) Live-Toggleable Feature Trampolines (23 hooks in __TEXT cave 0x106D44100, controlled by
-     16-byte flag table in __DATA BSS 0x107D36000..0x107D3600F):
-     - Flag #0 : SpendCash (Flag #9 ON -> 0-spend; OFF -> add)
-     - Flag #1 : SpendCoins (Flag #9 ON -> 0-spend; OFF -> add)
-     - Flag #2 : EventCash / RegataCash / SPCash (Flag #9 ON -> 0-spend; OFF -> add)
-     - Flag #3 : BarnProducts (addProductImpl: never decrease on spend)
-     - Flag #4 : BarnMaterials (addMaterialImpl: never decrease on spend)
-     - Flag #5 : AntiCheatReport (0x10326BCE0: mute telemetry report)
-     - Flag #6 : UnlimitedBarnCapacity (Barn::GetCapacity 0x102809298 -> 9,999,999)
-     - Flag #7 : InfiniteMiniGameLives (LivesManager::SpendLife 0x1018EC0C8: sub -> mov)
-     - Flag #8 : 10x Coins & Cash Gain (AddCoins 0x10341D3F0 & AddCash 0x10341F78C)
-     - Flag #9 : Safe Zero-Spend Mode (governs Flags #0/#1/#2: 0-spend vs reverse-add)
-     - Flag #10: Free Shop / Bypass Balance Check (DataMap::GetInt 0x1020B22A4: non-persistent
-                 virtual balance floor for "money"/"moneyCash" outside GameInfo/dylib)
-     - Flag #11: Match-3 Infinite Moves (MovesCounter 0x104678EEC & 0x104678F64: clamp negative delta)
-     - Flag #12: Match-3 Free Unlimited Boosters (all 6 Booster::isFree +0x41 read sites)
-     - Flag #13: Expedition Infinite Energy (TsExpeditionEnergyComponent::SpendEnergy 0x100776A18 -> 1)
-     - Flag #14: Custom Exp Multiplier 1x/2x/5x/10x (GameInfo::AddExperience 0x10340DBC0)
-     - Flag #15: Unlimited Town Population Cap (GameInfo::GetMaxPopulation 0x10341A21C -> 999,999)
+     - 1 Backend 'Package' BundleID spoof @ 0x1000EB110 -> "com.plrx.township-cn" (20B SSO)
+  2) Live-Toggleable Feature Trampolines (42 hooks in __TEXT cave 0x106D75000, controlled by
+     shared flag/bridge table in __DATA BSS 0x107D0E000..0x107D0E05F):
+     - Flag #0..#15 : SpendCash/Coins/Event, BarnProd/Mat, AntiCheat, UnlimBarn, InfLives,
+                      10xGain, SafeZeroSpend, FreeShop, InfMoves, FreeBoosters, InfExpEnergy,
+                      CustomExpMult, UnlimPop
+     - Flag #16..#24: Harvest/Farms99%, Build99%, Factory99%, Train/Air99%+2xMats,
+                      IslandShip99%, HeliCoins1000%, GoldenPass+Perks, AllSkins, AllProfile
+     - Engine Bridges: GameThreadTick @ 0x101B5014C, SP_Boost* @ 0x102F039FC/D48/F44/FE4,
+                       PlayerProfile singleton capture @ 0x10223BDD8
   3) Stealth Dylib Packaging:
      - Strips legacy TownshipMod.dylib & injects disguised libCoreMetrics.dylib BEFORE
        LC_CODE_SIGNATURE with Unix mode 0755.
@@ -36,8 +26,8 @@ import struct
 import zipfile
 
 BASE_VA = 0x100000000
-CODE_CAVE_VA = 0x106D44100   # Verified 16KB zero padding inside __TEXT (r-x)
-FLAG_TABLE_VA = 0x107D36000  # Verified 11KB zero BSS tail inside __DATA (rw-)
+CODE_CAVE_VA = 0x106D75000   # Verified 12KB zero padding inside __TEXT (r-x)
+FLAG_TABLE_VA = 0x107D0E000  # Verified 8KB zero BSS tail inside __DATA (rw-)
 
 LC_LOAD_DYLIB = 0x0000000C
 LC_SEGMENT_64 = 0x00000019
@@ -45,163 +35,152 @@ LC_CODE_SIGNATURE = 0x0000001D
 
 LEGACY_DYLIB_NAMES = {"TownshipMod.dylib", "libCoreMetrics.dylib"}
 
-# Original Township 41.0.0 instructions at all known patch sites (clean idempotent re-patching)
+# Original Township 41.1.0 CN instructions at all known patch sites (clean idempotent re-patching)
 ORIG_INSNS = {
-    0x3420C30: [0x4B140008],
-    0x341E58C: [0x1B1A8368],
-    0x3422CB4: [0x4B140009],
-    0x3423038: [0xCB080122],
-    0x342361C: [0xCB080122],
-    0x341C704: [0x2B0002F8, 0x54000625, 0x39C05E68, 0xF9400269],
-    0x341B9B8: [0x2B000338, 0x54000645, 0xB9000FFC, 0x39C05EA8],
-    0x3275FD0: [0xA9BD57F6],
-    0x326BCE0: [0xD102C3FF],
-    0x2809298: [0x37000940],
-    0x18EC0C8: [0xCB080122],
-    0x341D3F0: [0x8B20C102],
-    0x341F78C: [0x8B20C102],
-    # v5.0 new hook sites
-    0x20B22A4: [0xA9437BFD],
-    0x4678EEC: [0x1E212801],
-    0x4678F64: [0x1E212801],
-    0x48B53BC: [0x39410508],
-    0x48CC0A0: [0x39410408],
-    0x48CE17C: [0x39410418],
-    0x48CFD04: [0x39410676],
-    0x48D4B34: [0x39410416],
-    0x48D5008: [0x39410508],
-    0x0776A18: [0xD10203FF],
-    0x340DBC0: [0x8B35C015],
-    0x341A21C: [0xA9BF7BFD],
-    0x1D9D784: [0x945CFECE],
+    0x342D42C: [0x4B140008],
+    0x342AD88: [0x1B1A8368],
+    0x342F4B0: [0x4B140009],
+    0x342F834: [0xCB080122],
+    0x342FE18: [0xCB080122],
+    0x3428EBC: [0x2B0002F8, 0x54000625, 0x39C05E68, 0xF9400269],
+    0x3428234: [0x2B000338, 0x54000645, 0xB9000FFC, 0x39C05EA8],
+    0x01C49C4: [0xD102C3FF],
+    0x2E6BD40: [0x37000940],
+    0x20E904C: [0xCB080122],
+    0x3429C70: [0x8B20C102],
+    0x342BF88: [0x8B20C102],
+    # v5.0 hook sites
+    0x27B364C: [0xA9437BFD],
+    0x4BC54C8: [0x1E212801],
+    0x4BC5540: [0x1E212801],
+    0x4791744: [0x39410508],
+    0x47A8B00: [0x39410408],
+    0x47AAD08: [0x39410418],
+    0x47AC8F8: [0x39410676],
+    0x47B1714: [0x39410416],
+    0x47B1BE8: [0x39410508],
+    0x1175A3C: [0xD10203FF],
+    0x341B578: [0x8B35C015],
+    0x3426AA4: [0xA9BF7BFD],
+    0x00EB110: [0x94CF7152],
     # v5.3 Game-Thread Tick & Spend HUD live-sync sites
-    0x1336068: [0x97CC7FD4],
-    0x1336074: [0x946D4F3A],
-    0x341E5B0: [0x1B1AFF69],
-    0x341E5DC: [0x1B0AFD29],
-    0x3420C54: [0x4B1403F7],
-    # v6.0/v6.1 Black-Tech Perks, SeasonPass, Train/Ship Speed, Skins & Profile Unlocks
-    0x2881308: [0xA9BC5FF8],
-    0x2881654: [0xD101C3FF],
-    0x2881850: [0x6DBC23E9],
-    0x28818F0: [0xD10183FF],
-    0x1C0D0A8: [0xD101C3FF],
-    0x1EAA4E8: [0xF9402C08],
-    0x20BA388: [0xD10103FF],
-    # Legacy v6.0 Profile config sites (restored cleanly if present)
-    0x1A991E0: [0xD10183FF],
-    0x1A993C0: [0xD10183FF],
-    0x1A994B0: [0xD10183FF],
-    # v6.1 Real PlayerProfile unlock loops (Frames/Avatars/Signs/Badges/Styles) & instance capture
-    0x1A962C4: [0xA9BE4FF4],
-    0x1A963B4: [0x3940A2A8],
-    0x1A96494: [0x394142A8],
-    0x1A96580: [0x394142A8],
-    0x1A96674: [0x394382A8],
-    0x1A96760: [0x394142A8],
-    0x209EB98: [0xBD002000],
-    # Resign compat sites
-    0x34D4D1C: [0xD10203FF, 0x6D0223E9],
-    0x34D4CF0: [0xA9BE4FF4, 0xA9017BFD],
-    0x326B694: [0x90025008, 0x39552100],
-    0x3894C44: [0xD10143FF, 0xA90257F6],
-    0x34F2C68: [0xA9BB67FA, 0xA9015FF8],
-    0x5C27B8C: [0x1A9F07E8],
-    0x5D76490: [0x1A9F07E0],
-    0x38A44D0: [0xD10143FF, 0xA9034FF4, 0xA9047BFD],
-    0x38A440C: [0xD10143FF, 0xA9034FF4, 0xA9047BFD],
+    0x1B5014C: [0x97AF977C],
+    0x342ADAC: [0x1B1AFF69],
+    0x342ADD8: [0x1B0AFD29],
+    0x342D450: [0x4B1403F7],
+    # v6.0/v6.1/v6.2 Black-Tech Perks, SeasonPass, Train/Ship Speed, Skins & Profile Unlocks
+    0x2F039FC: [0xA9BC5FF8],
+    0x2F03D48: [0xD101C3FF],
+    0x2F03F44: [0x6DBC23E9],
+    0x2F03FE4: [0xD10183FF],
+    0x239FF3C: [0xD101C3FF],
+    0x2605E3C: [0xF9402C08],
+    0x27BB730: [0xD10103FF],
+    0x223BDD8: [0xA9BE4FF4],
+    0x223BEC8: [0x3940A2A8],
+    0x223BFA8: [0x394142A8],
+    0x223C094: [0x394142A8],
+    0x223C188: [0x394382A8],
+    0x223C274: [0x394142A8],
+    0x27A034C: [0xBD002000],
+    # Resign compat sites (7 sites in CN build)
+    0x34BF018: [0xD10203FF, 0x6D0223E9],
+    0x34BEFEC: [0xA9BE4FF4, 0xA9017BFD],
+    0x01C4378: [0xD003D188, 0x39536100],
+    0x387F434: [0xD10143FF, 0xA90257F6],
+    0x359E708: [0xA9BB67FA, 0xA9015FF8],
+    0x388D458: [0xD10143FF, 0xA9034FF4, 0xA9047BFD],
+    0x388D394: [0xD10143FF, 0xA9034FF4, 0xA9047BFD],
     # v4.1 Anti-Ban sites
-    0x3269E2C: [0xD0025008, 0x911CE108],
-    0x3269078: [0xA9BF7BFD, 0x910003FD],
-    0x32696C0: [0xA9BF7BFD, 0x910003FD],
-    0x326970C: [0xD0025008, 0x39552900],
-    0x0385C98: [0xA9BE4FF4, 0xA9017BFD],
-    0x0385CDC: [0xA9BE4FF4, 0xA9017BFD],
-    0x326C30C: [0xD101C3FF],
-    0x326E1B4: [0xD10583FF],
-    0x5711314: [0xD10503FF],
-    0x57116BC: [0xD10703FF],
-    0x5711980: [0xA9BA6FFC],
+    0x01C2B10: [0x9003D1A8, 0x911B2108],
+    0x01C1C24: [0xA9BF7BFD, 0x910003FD],
+    0x01C23A4: [0xA9BF7BFD, 0x910003FD],
+    0x01C23F0: [0x9003D1A8, 0x39536900],
+    0x01EE018: [0xA9BE4FF4, 0xA9017BFD],
+    0x01EE05C: [0xA9BE4FF4, 0xA9017BFD],
+    0x01C4FF0: [0xD101C3FF],
+    0x01C6E98: [0xD10583FF],
+    0x57812E0: [0xD10503FF],
+    0x5781688: [0xD10703FF],
+    0x578194C: [0xA9BA6FFC],
     # v4.2 Ultra Anti-Ban sites
-    0x326AE00: [0xA9BD57F6, 0xA9014FF4, 0xA9027BFD, 0x910083FD, 0xB0025008],
-    0x32690E0: [0xD105C3FF],
-    0x32697A8: [0xD10203FF, 0xA90557F6],
-    0x326C214: [0xD10103FF],
-    0x326CECC: [0xD101C3FF],
-    0x326D184: [0xD10583FF],
-    0x326D44C: [0xA9BC5FF8],
-    0x326A5E8: [0xA9BF7BFD, 0x910003FD],
-    0x326A620: [0xA9BF7BFD, 0x910003FD],
-    0x3269FDC: [0xA9BF7BFD, 0x910003FD],
+    0x01C3AE4: [0xA9BD57F6, 0xA9014FF4, 0xA9027BFD, 0x910083FD, 0xF003D188],
+    0x01C1C8C: [0xD105C3FF],
+    0x01C248C: [0xD10203FF, 0xA90557F6],
+    0x01C4EF8: [0xD10103FF],
+    0x01C5BB0: [0xD101C3FF],
+    0x01C5E68: [0xD10583FF],
+    0x01C6130: [0xA9BC5FF8],
+    0x01C32CC: [0xA9BF7BFD, 0x910003FD],
+    0x01C3304: [0xA9BF7BFD, 0x910003FD],
+    0x01C2CC0: [0xA9BF7BFD, 0x910003FD],
 }
 
-# Always-on sideload compatibility + Ultra Anti-Ban Shield (30 static sites; BundleID spoof #31 uses cave)
+# Always-on sideload compatibility + Ultra Anti-Ban Shield (28 static sites; BundleID spoof #29 uses cave)
 RESIGN_COMPAT_PATCHES = [
-    # 1) Resign / Piracy / Jailbreak / AntiDebug / CryptId / Keychain (9 sites)
-    ("IsPiratedCheck -> return 0",        0x34D4D1C, [0xD10203FF, 0x6D0223E9], [0x52800000, 0xD65F03C0]),
-    ("IsJailbrokenOrPirated -> return 0", 0x34D4CF0, [0xA9BE4FF4, 0xA9017BFD], [0x52800000, 0xD65F03C0]),
-    ("HSSuspectJB -> return 0",           0x326B694, [0x90025008, 0x39552100], [0x52800000, 0xD65F03C0]),
-    ("IsAppStoreBuild -> return 1",       0x3894C44, [0xD10143FF, 0xA90257F6], [0x52800020, 0xD65F03C0]),
-    ("IsDebuggerOrDylib -> return 0",     0x34F2C68, [0xA9BB67FA, 0xA9015FF8], [0x52800000, 0xD65F03C0]),
-    ("CryptIdCheck1 -> w8=1",             0x5C27B8C, [0x1A9F07E8],             [0x52800028]),
-    ("CryptIdCheck2 -> w0=1",             0x5D76490, [0x1A9F07E0],             [0x52800020]),
-    ("GetSharedKeychainGroupID -> ''",    0x38A44D0, [0xD10143FF, 0xA9034FF4, 0xA9047BFD], [0xA9007D1F, 0xF900091F, 0xD65F03C0]),
-    ("GetLocalKeychainGroupID  -> ''",    0x38A440C, [0xD10143FF, 0xA9034FF4, 0xA9047BFD], [0xA9007D1F, 0xF900091F, 0xD65F03C0]),
+    # 1) Resign / Piracy / Jailbreak / AntiDebug / Keychain (7 sites)
+    ("IsPiratedCheck -> return 0",        0x34BF018, [0xD10203FF, 0x6D0223E9], [0x52800000, 0xD65F03C0]),
+    ("IsJailbrokenOrPirated -> return 0", 0x34BEFEC, [0xA9BE4FF4, 0xA9017BFD], [0x52800000, 0xD65F03C0]),
+    ("HSSuspectJB -> return 0",           0x01C4378, [0xD003D188, 0x39536100], [0x52800000, 0xD65F03C0]),
+    ("IsAppStoreBuild -> return 1",       0x387F434, [0xD10143FF, 0xA90257F6], [0x52800020, 0xD65F03C0]),
+    ("IsDebuggerOrDylib -> return 0",     0x359E708, [0xA9BB67FA, 0xA9015FF8], [0x52800000, 0xD65F03C0]),
+    ("GetSharedKeychainGroupID -> ''",    0x388D458, [0xD10143FF, 0xA9034FF4, 0xA9047BFD], [0xA9007D1F, 0xF900091F, 0xD65F03C0]),
+    ("GetLocalKeychainGroupID  -> ''",    0x388D394, [0xD10143FF, 0xA9034FF4, 0xA9047BFD], [0xA9007D1F, 0xF900091F, 0xD65F03C0]),
     # 2) Core Anti-Ban & Network Report Cutoffs (11 sites)
-    ("IsAntiCheatEnabled -> return 0",    0x3269E2C, [0xD0025008, 0x911CE108], [0x52800000, 0xD65F03C0]),
-    ("IsCheater -> return 0",             0x3269078, [0xA9BF7BFD, 0x910003FD], [0x52800000, 0xD65F03C0]),
-    ("IsHardCheater -> return 0",         0x32696C0, [0xA9BF7BFD, 0x910003FD], [0x52800000, 0xD65F03C0]),
-    ("IsLocalCheaterFlag -> return 0",    0x326970C, [0xD0025008, 0x39552900], [0x52800000, 0xD65F03C0]),
-    ("IsServerCheaterType2 -> return 0",  0x0385C98, [0xA9BE4FF4, 0xA9017BFD], [0x52800000, 0xD65F03C0]),
-    ("IsServerCheaterType1 -> return 0",  0x0385CDC, [0xA9BE4FF4, 0xA9017BFD], [0x52800000, 0xD65F03C0]),
-    ("VerifyCashGHash -> ret",            0x326C30C, [0xD101C3FF],             [0xD65F03C0]),
-    ("AntiCheatLogService::Log -> ret",   0x326E1B4, [0xD10583FF],             [0xD65F03C0]),
-    ("ClientAntiCheat::Send0 -> ret",     0x5711314, [0xD10503FF],             [0xD65F03C0]),
-    ("ClientAntiCheat::Send1 -> ret",     0x57116BC, [0xD10703FF],             [0xD65F03C0]),
-    ("ClientAntiCheat::Send2 -> ret",     0x5711980, [0xA9BA6FFC],             [0xD65F03C0]),
+    ("IsAntiCheatEnabled -> return 0",    0x01C2B10, [0x9003D1A8, 0x911B2108], [0x52800000, 0xD65F03C0]),
+    ("IsCheater -> return 0",             0x01C1C24, [0xA9BF7BFD, 0x910003FD], [0x52800000, 0xD65F03C0]),
+    ("IsHardCheater -> return 0",         0x01C23A4, [0xA9BF7BFD, 0x910003FD], [0x52800000, 0xD65F03C0]),
+    ("IsLocalCheaterFlag -> return 0",    0x01C23F0, [0x9003D1A8, 0x39536900], [0x52800000, 0xD65F03C0]),
+    ("IsServerCheaterType2 -> return 0",  0x01EE018, [0xA9BE4FF4, 0xA9017BFD], [0x52800000, 0xD65F03C0]),
+    ("IsServerCheaterType1 -> return 0",  0x01EE05C, [0xA9BE4FF4, 0xA9017BFD], [0x52800000, 0xD65F03C0]),
+    ("VerifyCashGHash -> ret",            0x01C4FF0, [0xD101C3FF],             [0xD65F03C0]),
+    ("AntiCheatLogService::Log -> ret",   0x01C6E98, [0xD10583FF],             [0xD65F03C0]),
+    ("ClientAntiCheat::Send0 -> ret",     0x57812E0, [0xD10503FF],             [0xD65F03C0]),
+    ("ClientAntiCheat::Send1 -> ret",     0x5781688, [0xD10703FF],             [0xD65F03C0]),
+    ("ClientAntiCheat::Send2 -> ret",     0x578194C, [0xA9BA6FFC],             [0xD65F03C0]),
     # 3) Ultra Anti-Ban: Local State Machine, CWv2 Ledger Audit & Social Unlocks (10 sites)
     (
-        "UpdateLocalCheaterFlags -> zero 0x548..54a & ret",
-        0x326AE00,
-        [0xA9BD57F6, 0xA9014FF4, 0xA9027BFD, 0x910083FD, 0xB0025008],
-        [0xB0025008, 0x3915211F, 0x3915251F, 0x3915291F, 0xD65F03C0],
+        "UpdateLocalCheaterFlags -> zero 0x4d8..4da & ret",
+        0x01C3AE4,
+        [0xA9BD57F6, 0xA9014FF4, 0xA9027BFD, 0x910083FD, 0xF003D188],
+        [0xF003D188, 0x3913611F, 0x3913651F, 0x3913691F, 0xD65F03C0],
     ),
-    ("OnCheaterDetected -> ret",          0x32690E0, [0xD105C3FF],             [0xD65F03C0]),
-    ("CheckCashAudit -> return 0",        0x32697A8, [0xD10203FF, 0xA90557F6], [0x52800000, 0xD65F03C0]),
-    ("ReportBanCheater -> ret",           0x326C214, [0xD10103FF],             [0xD65F03C0]),
-    ("CWv2CashAudit -> ret",              0x326CECC, [0xD101C3FF],             [0xD65F03C0]),
-    ("SendCWv2CashEvent -> ret",          0x326D184, [0xD10583FF],             [0xD65F03C0]),
-    ("SendCWv2Audit2 -> ret",             0x326D44C, [0xA9BC5FF8],             [0xD65F03C0]),
-    ("CheckFriendsAvail -> return 1",     0x326A5E8, [0xA9BF7BFD, 0x910003FD], [0x52800020, 0xD65F03C0]),
-    ("CheckClansAvail -> return 1",       0x326A620, [0xA9BF7BFD, 0x910003FD], [0x52800020, 0xD65F03C0]),
-    ("IsPlayerVisitBlocked -> return 0",  0x3269FDC, [0xA9BF7BFD, 0x910003FD], [0x52800000, 0xD65F03C0]),
+    ("OnCheaterDetected -> ret",          0x01C1C8C, [0xD105C3FF],             [0xD65F03C0]),
+    ("CheckCashAudit -> return 0",        0x01C248C, [0xD10203FF, 0xA90557F6], [0x52800000, 0xD65F03C0]),
+    ("ReportBanCheater -> ret",           0x01C4EF8, [0xD10103FF],             [0xD65F03C0]),
+    ("CWv2CashAudit -> ret",              0x01C5BB0, [0xD101C3FF],             [0xD65F03C0]),
+    ("SendCWv2CashEvent -> ret",          0x01C5E68, [0xD10583FF],             [0xD65F03C0]),
+    ("SendCWv2Audit2 -> ret",             0x01C6130, [0xA9BC5FF8],             [0xD65F03C0]),
+    ("CheckFriendsAvail -> return 1",     0x01C32CC, [0xA9BF7BFD, 0x910003FD], [0x52800020, 0xD65F03C0]),
+    ("CheckClansAvail -> return 1",       0x01C3304, [0xA9BF7BFD, 0x910003FD], [0x52800020, 0xD65F03C0]),
+    ("IsPlayerVisitBlocked -> return 0",  0x01C2CC0, [0xA9BF7BFD, 0x910003FD], [0x52800000, 0xD65F03C0]),
 ]
 
 CURRENCY_PATCHES = [
-    ("SpendCash  (moneyCash: sub -> add)",   0x3420C30, [0x4B140008], [0x0B140008]),
-    ("SpendCoins (money:     msub -> madd)", 0x341E58C, [0x1B1A8368], [0x1B1A0368]),
-    ("EventCash  (EventCash: sub -> add)",   0x3422CB4, [0x4B140009], [0x0B140009]),
-    ("RegataCash (Regata:    sub -> add)",   0x3423038, [0xCB080122], [0x8B080122]),
-    ("SPCash     (SPCash:    sub -> add)",   0x342361C, [0xCB080122], [0x8B080122]),
+    ("SpendCash  (moneyCash: sub -> add)",   0x342D42C, [0x4B140008], [0x0B140008]),
+    ("SpendCoins (money:     msub -> madd)", 0x342AD88, [0x1B1A8368], [0x1B1A0368]),
+    ("EventCash  (EventCash: sub -> add)",   0x342F4B0, [0x4B140009], [0x0B140009]),
+    ("RegataCash (Regata:    sub -> add)",   0x342F834, [0xCB080122], [0x8B080122]),
+    ("SPCash     (SPCash:    sub -> add)",   0x342FE18, [0xCB080122], [0x8B080122]),
 ]
 
 BARN_PATCHES = [
     (
         "BarnProducts (addProductImpl: no decrease on spend)",
-        0x341C704,
+        0x3428EBC,
         [0x2B0002F8, 0x54000625, 0x39C05E68, 0xF9400269],
         [0x710002FF, 0x1A97B3E8, 0x0B000118, 0x1400002F],
     ),
     (
         "BarnMaterials (addMaterialImpl: no decrease on spend)",
-        0x341B9B8,
+        0x3428234,
         [0x2B000338, 0x54000645, 0xB9000FFC, 0x39C05EA8],
         [0x7100033F, 0x1A99B3E8, 0x0B000118, 0x14000030],
     ),
 ]
 
 ANTICHEAT_PATCHES = RESIGN_COMPAT_PATCHES + [
-    ("AntiCheatReport (ret)", 0x326BCE0, [0xD102C3FF], [0xD65F03C0]),
+    ("AntiCheatReport (ret)", 0x01C49C4, [0xD102C3FF], [0xD65F03C0]),
 ]
 
 
@@ -280,7 +259,7 @@ def restore_previous_patches(macho: bytearray) -> None:
         macho[cave_foff : cave_foff + 8192] = b"\x00" * 8192
         restored += 1
     if restored:
-        print(f"[CLEAN] Restored {restored} prior patch region(s) to original Township 41.0.0 state")
+        print(f"[CLEAN] Restored {restored} prior patch region(s) to original Township 41.1.0 state")
 
 
 def apply_static_patch_list(macho: bytearray, patches: list) -> None:
@@ -608,11 +587,11 @@ def apply_toggleable_trampolines(macho: bytearray) -> None:
         emit_op(0xEB10023F)                                         # cmp x17, x16
         emit_br("bcond", "done", COND_HS)
 
-        # Skip if LR is inside GameInfo internal range [0x103418000, 0x103425000)
-        emit_op(enc_adrp(pc + len(insns) * 4, 0x103418000, 16))
+        # Skip if LR is inside GameInfo internal range [0x103425000, 0x103432000)
+        emit_op(enc_adrp(pc + len(insns) * 4, 0x103425000, 16))
         emit_op(0xEB10023F)                                         # cmp x17, x16
         emit_br("bcond", "check_key", COND_LO)
-        emit_op(enc_adrp(pc + len(insns) * 4, 0x103425000, 16))
+        emit_op(enc_adrp(pc + len(insns) * 4, 0x103432000, 16))
         emit_op(0xEB10023F)                                         # cmp x17, x16
         emit_br("bcond", "done", COND_LO)
 
@@ -678,9 +657,9 @@ def apply_toggleable_trampolines(macho: bytearray) -> None:
 
     def install_backend_bundleid_spoof(hook_foff: int, orig_u32: int) -> None:
         """
-        At 0x101D9D784: orig is `bl 0x1034DD2BC` (GetBundleIdentifier -> std::string in [x8]).
-        Replace with `bl SpoofPackageBundleID` in cave, which builds an owned std::string
-        holding "com.playrix.township-ios" via game's native helper 0x10003B748.
+        At 0x1000EB110: orig is `bl 0x1034C7658` (GetBundleIdentifier -> std::string in [x8]).
+        Replace with `bl SpoofPackageBundleID` in cave, which builds an owned 20-byte SSO std::string
+        holding "com.plrx.township-cn" via game's native helper 0x10007F42C (sets byte[23]=20).
         """
         hook_va = BASE_VA + hook_foff
         cur = struct.unpack_from("<I", macho, hook_foff)[0]
@@ -688,29 +667,27 @@ def apply_toggleable_trampolines(macho: bytearray) -> None:
             raise RuntimeError(f"Mismatch @ {hex(hook_va)} (BundleIDSpoof): expected {hex(orig_u32)}, got {hex(cur)}")
 
         pc = cursor_va
-        lit_va = pc + 12 * 4  # 12 instructions before literal string
         tramp = [
             0xA9BF7BFD,                         # +0  stp x29, x30, [sp, #-0x10]!
             0x910003FD,                         # +4  mov x29, sp
             0xAA0803E0,                         # +8  mov x0, x8
-            0x52800301,                         # +12 mov w1, #24
-            enc_bl(pc + 16, 0x10003B748),       # +16 bl  std::string::__init_alloc(x0, 24)
-            enc_adr(pc + 20, lit_va, 1),        # +20 adr x1, literal_str
+            0x52800281,                         # +12 mov w1, #20
+            enc_bl(pc + 16, 0x10007F42C),       # +16 bl  std::string::__init_alloc(x0, 20)
+            0,                                  # +20 adr x1, literal_str (filled below)
             0x3DC00020,                         # +24 ldr q0, [x1]
             0x3D800000,                         # +28 str q0, [x0]
-            0xF9400822,                         # +32 ldr x2, [x1, #16]
-            0xF9000802,                         # +36 str x2, [x0, #16]
-            0x3900601F,                         # +40 strb wzr, [x0, #24]
+            0xB9401022,                         # +32 ldr w2, [x1, #16]
+            0xB9001002,                         # +36 str w2, [x0, #16]
+            0x3900501F,                         # +40 strb wzr, [x0, #20]
             0xA8C17BFD,                         # +44 ldp x29, x30, [sp], #0x10
             0xD65F03C0,                         # +48 ret
         ]
-        # Fix lit_va because tramp has 13 instructions!
         lit_va = pc + len(tramp) * 4
         tramp[5] = enc_adr(pc + 20, lit_va, 1)
         tramp_va = emit(tramp)
-        emit_bytes(b"com.playrix.township-ios\x00")
+        emit_bytes(b"com.plrx.township-cn\x00")
         struct.pack_into("<I", macho, hook_foff, enc_bl(hook_va, tramp_va))
-        print(f"[SHIELD]    BackendPackageBundleIDSpoof  @ {hex(hook_va)} -> cave {hex(tramp_va)} ('com.playrix.township-ios')")
+        print(f"[SHIELD]    BackendPackageBundleIDSpoof  @ {hex(hook_va)} -> cave {hex(tramp_va)} ('com.plrx.township-cn')")
 
     def hook_game_thread_tick(name: str, hook_foff: int, orig_u32: int, orig_target_va: int) -> None:
         """
@@ -908,79 +885,79 @@ def apply_toggleable_trampolines(macho: bytearray) -> None:
         struct.pack_into("<I", macho, hook_foff, enc_b(hook_va, tramp_va))
         print(f"[ENGINE]    {name:28s} @ {hex(hook_va)} -> cave {hex(tramp_va)} (ptr @ +{hex(slot_off)})")
 
-    # ===== Permanent #31: Backend Package BundleID Spoof =====
-    install_backend_bundleid_spoof(0x1D9D784, 0x945CFECE)
+    # ===== Permanent #29: Backend Package BundleID Spoof (CN: com.plrx.township-cn) =====
+    install_backend_bundleid_spoof(0x00EB110, 0x94CF7152)
 
     # ===== Live Toggle Trampolines (23 hooks across Flags #0..#15) =====
     # 0: Cash spend (Safe Zero-Spend: mov w8, w0 | Reverse-Add: add w8, w0, w20)
-    hook_dual_mode_spend("SpendCash (moneyCash)",      0x3420C30, 0,  0x4B140008, 0x2A0003E8, 0x0B140008)
+    hook_dual_mode_spend("SpendCash (moneyCash)",      0x342D42C, 0,  0x4B140008, 0x2A0003E8, 0x0B140008)
     # 1: Coins spend (Safe Zero-Spend: mov w8, w0 | Reverse-Add: madd w8, w27, w26, w0)
-    hook_dual_mode_spend("SpendCoins (money)",         0x341E58C, 1,  0x1B1A8368, 0x2A0003E8, 0x1B1A0368)
+    hook_dual_mode_spend("SpendCoins (money)",         0x342AD88, 1,  0x1B1A8368, 0x2A0003E8, 0x1B1A0368)
     # 2: Event / Regata / SP spend
-    hook_dual_mode_spend("EventCash",                  0x3422CB4, 2,  0x4B140009, 0x2A0003E9, 0x0B140009)
-    hook_dual_mode_spend("RegataCash",                 0x3423038, 2,  0xCB080122, 0xAA0903E2, 0x8B080122)
-    hook_dual_mode_spend("SPCash",                     0x342361C, 2,  0xCB080122, 0xAA0903E2, 0x8B080122)
+    hook_dual_mode_spend("EventCash",                  0x342F4B0, 2,  0x4B140009, 0x2A0003E9, 0x0B140009)
+    hook_dual_mode_spend("RegataCash",                 0x342F834, 2,  0xCB080122, 0xAA0903E2, 0x8B080122)
+    hook_dual_mode_spend("SPCash",                     0x342FE18, 2,  0xCB080122, 0xAA0903E2, 0x8B080122)
     # 3: Barn products no decrease
-    hook_barn_adds("BarnProducts",                     0x341C704, 3,  0x2B0002F8, 0x710002FF, 0x1A97B3F1)
+    hook_barn_adds("BarnProducts",                     0x3428EBC, 3,  0x2B0002F8, 0x710002FF, 0x1A97B3F1)
     # 4: Barn materials no decrease
-    hook_barn_adds("BarnMaterials",                    0x341B9B8, 4,  0x2B000338, 0x7100033F, 0x1A99B3F1)
+    hook_barn_adds("BarnMaterials",                    0x3428234, 4,  0x2B000338, 0x7100033F, 0x1A99B3F1)
     # 5: AntiCheat telemetry report mute
-    hook_mute_void("AntiCheatReport",                  0x326BCE0, 5,  0xD102C3FF)
+    hook_mute_void("AntiCheatReport",                  0x01C49C4, 5,  0xD102C3FF)
     # 6: Unlimited Barn Capacity (9,999,999)
-    hook_unlim_barn("UnlimitedBarnCapacity",           0x2809298, 6,  0x37000940, 0x1028093C0)
+    hook_unlim_barn("UnlimitedBarnCapacity",           0x2E6BD40, 6,  0x37000940, 0x102E6BE68)
     # 7: Infinite Mini-Game / Match-3 Lives
-    hook_single_insn("InfiniteMiniGameLives",          0x18EC0C8, 7,  0xCB080122, 0xAA0903E2)
+    hook_single_insn("InfiniteMiniGameLives",          0x20E904C, 7,  0xCB080122, 0xAA0903E2)
     # 8: 10x Coins & Cash Gain
-    hook_gain_10x("AddCoins (10x Gain)",               0x341D3F0, 8,  0x8B20C102)
-    hook_gain_10x("AddCash  (10x Gain)",               0x341F78C, 8,  0x8B20C102)
+    hook_gain_10x("AddCoins (10x Gain)",               0x3429C70, 8,  0x8B20C102)
+    hook_gain_10x("AddCash  (10x Gain)",               0x342BF88, 8,  0x8B20C102)
     # 10: Free Shop / Bypass Balance Check (non-persistent)
-    hook_free_shop_getint("FreeShop (GetInt floor)",   0x20B22A4, 10, 0xA9437BFD)
+    hook_free_shop_getint("FreeShop (GetInt floor)",   0x27B364C, 10, 0xA9437BFD)
     # 11: Match-3 Infinite Moves (safe on win bonus)
-    hook_moves_no_dec("Match3MovesDirect (no dec)",    0x4678EEC, 11, 0x1E212801)
-    hook_moves_no_dec("Match3Moves (no dec)",          0x4678F64, 11, 0x1E212801)
+    hook_moves_no_dec("Match3MovesDirect (no dec)",    0x4BC54C8, 11, 0x1E212801)
+    hook_moves_no_dec("Match3Moves (no dec)",          0x4BC5540, 11, 0x1E212801)
     # 12: Match-3 Free Unlimited Boosters (all 6 Booster::isFree +0x41 read sites)
-    hook_single_insn("M3BoosterFree #1 (w8)",          0x48B53BC, 12, 0x39410508, 0x52800028)
-    hook_single_insn("M3BoosterFree #2 (w8)",          0x48CC0A0, 12, 0x39410408, 0x52800028)
-    hook_single_insn("M3BoosterFree #3 (w24)",         0x48CE17C, 12, 0x39410418, 0x52800038)
-    hook_single_insn("M3BoosterFree #4 (w22)",         0x48CFD04, 12, 0x39410676, 0x52800036)
-    hook_single_insn("M3BoosterFree #5 (w22)",         0x48D4B34, 12, 0x39410416, 0x52800036)
-    hook_single_insn("M3BoosterFree #6 (w8)",          0x48D5008, 12, 0x39410508, 0x52800028)
+    hook_single_insn("M3BoosterFree #1 (w8)",          0x4791744, 12, 0x39410508, 0x52800028)
+    hook_single_insn("M3BoosterFree #2 (w8)",          0x47A8B00, 12, 0x39410408, 0x52800028)
+    hook_single_insn("M3BoosterFree #3 (w24)",         0x47AAD08, 12, 0x39410418, 0x52800038)
+    hook_single_insn("M3BoosterFree #4 (w22)",         0x47AC8F8, 12, 0x39410676, 0x52800036)
+    hook_single_insn("M3BoosterFree #5 (w22)",         0x47B1714, 12, 0x39410416, 0x52800036)
+    hook_single_insn("M3BoosterFree #6 (w8)",          0x47B1BE8, 12, 0x39410508, 0x52800028)
     # 13: Expedition Infinite Energy (SpendEnergy -> return 1)
-    hook_ret_const32("ExpeditionInfEnergy",            0x0776A18, 13, 0xD10203FF, 1)
+    hook_ret_const32("ExpeditionInfEnergy",            0x1175A3C, 13, 0xD10203FF, 1)
     # 14: Custom Exp Multiplier (1x/2x/5x/10x)
-    hook_exp_multiplier("AddExperience (1x..10x)",     0x340DBC0, 14, 0x8B35C015)
+    hook_exp_multiplier("AddExperience (1x..10x)",     0x341B578, 14, 0x8B35C015)
     # 15: Unlimited Town Population Cap (999,999)
-    hook_ret_const32("UnlimitedPopulationCap",         0x341A21C, 15, 0xA9BF7BFD, 999999)
+    hook_ret_const32("UnlimitedPopulationCap",         0x3426AA4, 15, 0xA9BF7BFD, 999999)
 
     # ===== v5.3: Game-Thread Native Command Pump & Spend HUD Live Sync =====
-    hook_game_thread_tick("GameThreadTick (MainLoop)",  0x1336074, 0x946D4F3A, 0x102E89D5C)
+    hook_game_thread_tick("GameThreadTick (MainLoop)",  0x1B5014C, 0x97AF977C, 0x100735F3C)
     # Sync HUD EventBus delta on SpendCoins / SpendCash so top bar reflects 0-spend or +add live
-    hook_dual_mode_spend("SpendCoins HUD delta #1",    0x341E5B0, 1,  0x1B1AFF69, 0x2A1F03E9, 0x1B1A7F69)
-    hook_dual_mode_spend("SpendCoins HUD delta #2",    0x341E5DC, 1,  0x1B0AFD29, 0x2A1F03E9, 0x1B0A7D29)
-    hook_dual_mode_spend("SpendCash  HUD delta",       0x3420C54, 0,  0x4B1403F7, 0x2A1F03F7, 0x2A1403F7)
+    hook_dual_mode_spend("SpendCoins HUD delta #1",    0x342ADAC, 1,  0x1B1AFF69, 0x2A1F03E9, 0x1B1A7F69)
+    hook_dual_mode_spend("SpendCoins HUD delta #2",    0x342ADD8, 1,  0x1B0AFD29, 0x2A1F03E9, 0x1B0A7D29)
+    hook_dual_mode_spend("SpendCash  HUD delta",       0x342D450, 0,  0x4B1403F7, 0x2A1F03F7, 0x2A1403F7)
 
-    # ===== v6.0/v6.1: Black-Tech 99% Speedups, 1000% Heli Coins, SeasonPass, Skins & Real Profile Unlocks =====
+    # ===== v6.0/v6.1/v6.2: Black-Tech 99% Speedups, 1000% Heli Coins, SeasonPass, Skins & Real Profile Unlocks =====
     # C++ dynamic dispatch bridges for all SP_Boost* perks (harvest/farms/build/factory/train/air/heli/market)
-    hook_c_int_override("SP::IsBoostActive",           0x2881308, 0x40, 0xA9BC5FF8)
-    hook_c_int_override("SP::GetBoostLevel",           0x2881654, 0x48, 0xD101C3FF)
-    hook_c_double_override("SP::GetBoostValue",        0x2881850, 0x50, 0x6DBC23E9)
-    hook_c_double_override("SP::GetBoostValueMulti",   0x28818F0, 0x50, 0xD10183FF)
+    hook_c_int_override("SP::IsBoostActive",           0x2F039FC, 0x40, 0xA9BC5FF8)
+    hook_c_int_override("SP::GetBoostLevel",           0x2F03D48, 0x48, 0xD101C3FF)
+    hook_c_double_override("SP::GetBoostValue",        0x2F03F44, 0x50, 0x6DBC23E9)
+    hook_c_double_override("SP::GetBoostValueMulti",   0x2F03FE4, 0x50, 0xD10183FF)
     # Train 99% travel speedup (Flag #19 @ +0x23 -> GetTrainTimeMult returns 0.01f regardless of season cfg)
-    hook_ret_float_001("Train99Speedup (GetTimeMult)", 0x1C0D0A8, 0x23, 0xD101C3FF)
+    hook_ret_float_001("Train99Speedup (GetTimeMult)", 0x239FF3C, 0x23, 0xD101C3FF)
     # Island ship 99% travel speedup (Flag #20 @ +0x24)
-    hook_ship_speed99("IslandShip99Speedup",           0x209EB98, 0x24, 0xBD002000)
+    hook_ship_speed99("IslandShip99Speedup",           0x27A034C, 0x24, 0xBD002000)
     # Golden Pass live unlock (Flag #22 @ +0x26)
-    hook_ret_const32("SeasonPassGoldenTicket",         0x1EAA4E8, 0x26, 0xF9402C08, 1)
+    hook_ret_const32("SeasonPassGoldenTicket",         0x2605E3C, 0x26, 0xF9402C08, 1)
     # All Skins live unlock (Flag #23 @ +0x27)
-    hook_ret_const32("SkinManager::IsSkinOwned",       0x20BA388, 0x27, 0xD10103FF, 1)
-    # Capture PlayerProfile* singleton @ RefreshAllUnlocks (0x101A962C4 -> slot +0x58)
-    hook_capture_x0_ptr("Profile::CaptureSingleton",   0x1A962C4, 0x58, 0xA9BE4FF4)
+    hook_ret_const32("SkinManager::IsSkinOwned",       0x27BB730, 0x27, 0xD10103FF, 1)
+    # Capture PlayerProfile* singleton @ RefreshAllUnlocks (0x10223BDD8 -> slot +0x58)
+    hook_capture_x0_ptr("Profile::CaptureSingleton",   0x223BDD8, 0x58, 0xA9BE4FF4)
     # Real All Profile Unlocks: Frames / Avatars / Signs / Badges / Colored Styles (Flag #24 @ +0x28)
-    hook_branch_if_flag("Profile::UnlockAllFrames",    0x1A963B4, 0x28, 0x3940A2A8, 0x101A963CC)
-    hook_branch_if_flag("Profile::UnlockAllAvatars",   0x1A96494, 0x28, 0x394142A8, 0x101A964AC)
-    hook_branch_if_flag("Profile::UnlockAllSigns",     0x1A96580, 0x28, 0x394142A8, 0x101A96598)
-    hook_branch_if_flag("Profile::UnlockAllBadges",    0x1A96674, 0x28, 0x394382A8, 0x101A9668C)
-    hook_branch_if_flag("Profile::UnlockAllStyles",    0x1A96760, 0x28, 0x394142A8, 0x101A96778)
+    hook_branch_if_flag("Profile::UnlockAllFrames",    0x223BEC8, 0x28, 0x3940A2A8, 0x10223BEE0)
+    hook_branch_if_flag("Profile::UnlockAllAvatars",   0x223BFA8, 0x28, 0x394142A8, 0x10223BFC0)
+    hook_branch_if_flag("Profile::UnlockAllSigns",     0x223C094, 0x28, 0x394142A8, 0x10223C0AC)
+    hook_branch_if_flag("Profile::UnlockAllBadges",    0x223C188, 0x28, 0x394382A8, 0x10223C1A0)
+    hook_branch_if_flag("Profile::UnlockAllStyles",    0x223C274, 0x28, 0x394142A8, 0x10223C28C)
 
     print(f"[CAVE]  Total trampoline code: {cursor_va - CODE_CAVE_VA} bytes @ {hex(CODE_CAVE_VA)}")
     print(f"[FLAGS] Shared toggle table @ {hex(FLAG_TABLE_VA)} (v5: +0x00..0x0F, v6: +0x20..0x2F)")
@@ -1096,8 +1073,8 @@ def process_ipa(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Township 41.0.0 IPA Patcher & Stealth Dylib Injector (v5.3)")
-    ap.add_argument("--ipa", required=True, help="Path to Township 41.0.0 IPA")
+    ap = argparse.ArgumentParser(description="Township 41.1.0 CN IPA Patcher & Stealth Dylib Injector (v6.2)")
+    ap.add_argument("--ipa", required=True, help="Path to Township 41.1.0 IPA")
     ap.add_argument("--out", required=True, help="Output modified IPA path")
     ap.add_argument("--toggleable", action="store_true", help="Install 31-site Ultra Anti-Ban + 23 live trampolines")
     ap.add_argument("--patch", "--patch-all", dest="patch_all", action="store_true", help="Apply all static always-on patches")
