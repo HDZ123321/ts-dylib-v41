@@ -959,8 +959,13 @@ static void CMInitGameThreadQueue(void) {
     });
 }
 
+static void CMRequestOverlayFromGameThread(void);
+
 static void CMGameThreadTick(void) {
-    gGameThreadTickCount++;
+    uint32_t tick = ++gGameThreadTickCount;
+    if (tick == 1) {
+        CMRequestOverlayFromGameThread();
+    }
     NSArray<dispatch_block_t> *batch = nil;
     [gGameQueueLock lock];
     if (gGameQueue.count > 0) {
@@ -1877,9 +1882,22 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
 
 // ============================================================================
 // Floating Overlay UI (Stealth ObjC class name: CMOverlayController)
+// v6.3: Dedicated Passthrough Top-Level CMOverlayWindow + Auto-Rotation + Watchdog
 // ============================================================================
 
+@class CMOverlayController;
+
+@interface CMOverlayRootViewController : UIViewController
+@end
+
+@interface CMOverlayWindow : UIWindow
+@end
+
 @interface CMOverlayController : NSObject <UITextFieldDelegate, UIGestureRecognizerDelegate>
+@property (nonatomic, strong) CMOverlayWindow *overlayWindow;
+@property (nonatomic, weak)   UIWindow *savedGameKeyWindow;
+@property (nonatomic, strong) NSTimer *watchdogTimer;
+@property (nonatomic, assign) CGSize lastLayoutSize;
 @property (nonatomic, strong) UIButton *floatButton;
 @property (nonatomic, strong) UIView *panelView;
 @property (nonatomic, strong) UISegmentedControl *tabControl;
@@ -1900,9 +1918,57 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
 @property (nonatomic, strong) NSMutableDictionary *modPrefsCache;
 @property (nonatomic, assign) BOOL panelVisible;
 @property (nonatomic, assign) BOOL stealthHidden;
+@property (nonatomic, assign) BOOL observersInstalled;
 + (instancetype)shared;
 - (void)restoreSavedFlags;
+- (void)installLifecycleObservers;
 - (void)installOverlay;
+- (void)clampOverlayFramesToBounds:(CGRect)bounds safeArea:(UIEdgeInsets)insets;
+@end
+
+@implementation CMOverlayRootViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor clearColor];
+    self.view.opaque = NO;
+}
+
+- (BOOL)prefersStatusBarHidden {
+    return YES;
+}
+
+- (BOOL)shouldAutorotate {
+    return YES;
+}
+
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+    return UIInterfaceOrientationMaskAll;
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    if (self.view.bounds.size.width > 100.0 && self.view.bounds.size.height > 100.0) {
+        UIEdgeInsets insets = UIEdgeInsetsZero;
+        if (@available(iOS 11.0, *)) {
+            insets = self.view.safeAreaInsets;
+        }
+        [[CMOverlayController shared] clampOverlayFramesToBounds:self.view.bounds safeArea:insets];
+    }
+}
+
+@end
+
+@implementation CMOverlayWindow
+
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = [super hitTest:point withEvent:event];
+    if (!hit || hit == self || hit == self.rootViewController.view) {
+        return nil; // Pass all non-overlay touches straight through to the game
+    }
+    return hit;
+}
+
 @end
 
 @implementation CMOverlayController
@@ -1993,77 +2059,265 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     }
 }
 
+- (UIWindowScene *)bestWindowScene API_AVAILABLE(ios(13.0)) {
+    UIWindowScene *activeScene = nil;
+    UIWindowScene *inactiveScene = nil;
+    UIWindowScene *anyScene = nil;
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        UIWindowScene *ws = (UIWindowScene *)scene;
+        if (!anyScene) anyScene = ws;
+        if (scene.activationState == UISceneActivationStateForegroundActive) {
+            activeScene = ws;
+            break;
+        } else if (scene.activationState == UISceneActivationStateForegroundInactive && !inactiveScene) {
+            inactiveScene = ws;
+        }
+    }
+    return activeScene ?: (inactiveScene ?: anyScene);
+}
+
 - (UIWindow *)activeKeyWindow {
     if (@available(iOS 13.0, *)) {
-        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
-            if (scene.activationState == UISceneActivationStateForegroundActive &&
-                [scene isKindOfClass:[UIWindowScene class]]) {
-                UIWindowScene *ws = (UIWindowScene *)scene;
-                for (UIWindow *w in ws.windows) {
-                    if (w.isKeyWindow) return w;
-                }
-                if (ws.windows.count > 0) return ws.windows.firstObject;
+        UIWindowScene *ws = [self bestWindowScene];
+        if (ws) {
+            for (UIWindow *w in ws.windows) {
+                if (w != self.overlayWindow && w.isKeyWindow && !w.hidden) return w;
+            }
+            for (UIWindow *w in ws.windows) {
+                if (w != self.overlayWindow && !w.hidden && w.bounds.size.width > 100.0) return w;
             }
         }
     }
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    return [UIApplication sharedApplication].keyWindow;
+    UIWindow *kw = [UIApplication sharedApplication].keyWindow;
+    if (kw && kw != self.overlayWindow) return kw;
+    for (UIWindow *w in [UIApplication sharedApplication].windows) {
+        if (w != self.overlayWindow && !w.hidden && w.bounds.size.width > 100.0) return w;
+    }
 #pragma clang diagnostic pop
+    return nil;
 }
 
 - (UIViewController *)topViewController {
+    if (self.overlayWindow && self.overlayWindow.rootViewController) {
+        UIWindow *gw = [self activeKeyWindow];
+        if (gw) self.savedGameKeyWindow = gw;
+        [self.overlayWindow makeKeyWindow];
+        UIViewController *vc = self.overlayWindow.rootViewController;
+        while (vc.presentedViewController) vc = vc.presentedViewController;
+        return vc;
+    }
     UIWindow *win = [self activeKeyWindow];
     UIViewController *vc = win.rootViewController;
     while (vc.presentedViewController) vc = vc.presentedViewController;
     return vc;
 }
 
+- (void)restoreGameKeyWindowIfNeeded {
+    if (self.overlayWindow && self.overlayWindow.isKeyWindow) {
+        UIWindow *gw = self.savedGameKeyWindow ?: [self activeKeyWindow];
+        if (gw && gw != self.overlayWindow && !gw.hidden) {
+            [gw makeKeyWindow];
+        }
+    }
+}
+
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
     return YES;
 }
 
-- (void)installOverlay {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        UIWindow *win = [self activeKeyWindow];
-        if (!win) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
-                           dispatch_get_main_queue(), ^{ [self installOverlay]; });
+- (void)attachThreeFingerTapToGameWindow:(UIWindow *)gameWin {
+    if (!gameWin || gameWin == self.overlayWindow) return;
+    for (UIGestureRecognizer *gr in gameWin.gestureRecognizers) {
+        if ([gr isKindOfClass:[UITapGestureRecognizer class]] &&
+            ((UITapGestureRecognizer *)gr).numberOfTouchesRequired == 3) {
             return;
         }
-        if (self.floatButton.superview) return;
+    }
+    UITapGestureRecognizer *tripleTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onThreeFingerTap)];
+    tripleTap.numberOfTouchesRequired = 3;
+    tripleTap.numberOfTapsRequired = 1;
+    tripleTap.cancelsTouchesInView = NO;
+    tripleTap.delegate = self;
+    [gameWin addGestureRecognizer:tripleTap];
+}
 
-        UITapGestureRecognizer *tripleTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onThreeFingerTap)];
-        tripleTap.numberOfTouchesRequired = 3;
-        tripleTap.numberOfTapsRequired = 1;
-        tripleTap.cancelsTouchesInView = NO;
-        tripleTap.delegate = self;
-        [win addGestureRecognizer:tripleTap];
+- (void)clampOverlayFramesToBounds:(CGRect)bounds safeArea:(UIEdgeInsets)insets {
+    if (bounds.size.width < 100.0 || bounds.size.height < 100.0) return;
+    CGFloat minX = MAX(10.0, insets.left + 8.0);
+    CGFloat maxX = bounds.size.width - MAX(10.0, insets.right + 8.0);
+    CGFloat minY = MAX(18.0, insets.top + 8.0);
+    CGFloat maxY = bounds.size.height - MAX(18.0, insets.bottom + 8.0);
 
-        UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
-        btn.frame = CGRectMake(14, 90, 46, 46);
-        btn.backgroundColor = [UIColor colorWithRed:0.10 green:0.54 blue:0.94 alpha:0.90];
-        btn.layer.cornerRadius = 23;
-        btn.layer.borderWidth = 2.0;
-        btn.layer.borderColor = [UIColor whiteColor].CGColor;
-        btn.layer.shadowColor = [UIColor blackColor].CGColor;
-        btn.layer.shadowOpacity = 0.4;
-        btn.layer.shadowRadius = 4;
-        btn.layer.shadowOffset = CGSizeMake(0, 2);
-        [btn setTitle:@"MOD" forState:UIControlStateNormal];
-        btn.titleLabel.font = [UIFont boldSystemFontOfSize:11.5];
-        [btn addTarget:self action:@selector(togglePanel) forControlEvents:UIControlEventTouchUpInside];
+    if (self.floatButton) {
+        CGFloat bw = self.floatButton.bounds.size.width;
+        CGFloat bh = self.floatButton.bounds.size.height;
+        CGPoint c = self.floatButton.center;
+        if (c.x < minX + bw * 0.5 || c.x > maxX - bw * 0.5 || c.y < minY + bh * 0.5 || c.y > maxY - bh * 0.5) {
+            CGFloat nx = MAX(minX + bw * 0.5, MIN(maxX - bw * 0.5, c.x));
+            CGFloat ny = MAX(minY + bh * 0.5, MIN(maxY - bh * 0.5, c.y));
+            self.floatButton.center = CGPointMake(nx, ny);
+        }
+    }
 
-        UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
-        [btn addGestureRecognizer:pan];
+    if (self.panelView && (!CGSizeEqualToSize(self.lastLayoutSize, bounds.size))) {
+        self.lastLayoutSize = bounds.size;
+        CGFloat pw = self.panelView.bounds.size.width;
+        CGFloat ph = self.panelView.bounds.size.height;
+        CGFloat availW = bounds.size.width - 16.0;
+        CGFloat availH = bounds.size.height - 16.0;
+        CGFloat scale = 1.0;
+        if (pw > availW && pw > 0) scale = MIN(scale, availW / pw);
+        if (ph > availH && ph > 0) scale = MIN(scale, availH / ph);
+        self.panelView.transform = (scale < 0.99) ? CGAffineTransformMakeScale(scale, scale) : CGAffineTransformIdentity;
+        self.panelView.center = CGPointMake(bounds.size.width * 0.5, bounds.size.height * 0.5);
+    }
+}
 
-        UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleButtonLongPress:)];
-        lp.minimumPressDuration = 0.6;
-        [btn addGestureRecognizer:lp];
+- (void)installLifecycleObservers {
+    if (self.observersInstalled) return;
+    self.observersInstalled = YES;
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    [nc addObserver:self selector:@selector(onLifecycleTrigger:) name:UIApplicationDidFinishLaunchingNotification object:nil];
+    [nc addObserver:self selector:@selector(onLifecycleTrigger:) name:UIApplicationDidBecomeActiveNotification object:nil];
+    [nc addObserver:self selector:@selector(onLifecycleTrigger:) name:UIWindowDidBecomeKeyNotification object:nil];
+    if (@available(iOS 13.0, *)) {
+        [nc addObserver:self selector:@selector(onLifecycleTrigger:) name:UISceneDidActivateNotification object:nil];
+    }
+}
 
-        self.floatButton = btn;
-        [win addSubview:btn];
-        [self buildPanelInWindow:win];
+- (void)onLifecycleTrigger:(NSNotification *)note {
+    (void)note;
+    [self installOverlay];
+}
+
+- (void)startWatchdogIfNeeded {
+    if (self.watchdogTimer) return;
+    self.watchdogTimer = [NSTimer scheduledTimerWithTimeInterval:2.0
+                                                          target:self
+                                                        selector:@selector(installOverlay)
+                                                        userInfo:nil
+                                                         repeats:YES];
+    [[NSRunLoop mainRunLoop] addTimer:self.watchdogTimer forMode:NSRunLoopCommonModes];
+}
+
+- (void)installOverlay {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self startWatchdogIfNeeded];
+
+        UIWindowScene *targetScene = nil;
+        if (@available(iOS 13.0, *)) {
+            targetScene = [self bestWindowScene];
+        }
+        UIWindow *gameWin = [self activeKeyWindow];
+        if (gameWin) {
+            [self attachThreeFingerTapToGameWindow:gameWin];
+        }
+
+        // Wait until either a UIWindowScene (iOS 13+) or a live game UIWindow exists
+        if (!targetScene && !gameWin) {
+            return;
+        }
+
+        // Create dedicated passthrough top-level UIWindow once
+        if (!self.overlayWindow) {
+            CMOverlayWindow *ow = nil;
+            if (@available(iOS 13.0, *)) {
+                if (targetScene) {
+                    ow = [[CMOverlayWindow alloc] initWithWindowScene:targetScene];
+                }
+            }
+            if (!ow) {
+                CGRect f = gameWin ? gameWin.bounds : [UIScreen mainScreen].bounds;
+                if (f.size.width < 100.0 || f.size.height < 100.0) f = [UIScreen mainScreen].bounds;
+                ow = [[CMOverlayWindow alloc] initWithFrame:f];
+            }
+            ow.windowLevel = UIWindowLevelAlert + 500.0;
+            ow.backgroundColor = [UIColor clearColor];
+            ow.opaque = NO;
+            ow.clipsToBounds = NO;
+            CMOverlayRootViewController *rvc = [[CMOverlayRootViewController alloc] init];
+            ow.rootViewController = rvc;
+            ow.hidden = NO;
+            self.overlayWindow = ow;
+        } else {
+            // Live-heal windowScene binding & frame if scene changed or rotated
+            if (@available(iOS 13.0, *)) {
+                if (targetScene && self.overlayWindow.windowScene != targetScene) {
+                    self.overlayWindow.windowScene = targetScene;
+                }
+                if (targetScene) {
+                    CGRect sb = targetScene.coordinateSpace.bounds;
+                    if (sb.size.width > 100.0 && sb.size.height > 100.0 &&
+                        !CGRectEqualToRect(self.overlayWindow.frame, sb)) {
+                        self.overlayWindow.frame = sb;
+                    }
+                }
+            }
+            self.overlayWindow.windowLevel = UIWindowLevelAlert + 500.0;
+            if (!self.stealthHidden) {
+                self.overlayWindow.hidden = NO;
+                self.overlayWindow.alpha = 1.0;
+            }
+        }
+
+        UIView *container = self.overlayWindow.rootViewController.view;
+        if (!container) return;
+        if (container.bounds.size.width < 100.0 || container.bounds.size.height < 100.0) {
+            container.frame = self.overlayWindow.bounds;
+        }
+
+        if (!self.floatButton) {
+            UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
+            btn.frame = CGRectMake(24, 72, 48, 48);
+            btn.backgroundColor = [UIColor colorWithRed:0.10 green:0.54 blue:0.94 alpha:0.94];
+            btn.layer.cornerRadius = 24;
+            btn.layer.borderWidth = 2.2;
+            btn.layer.borderColor = [UIColor whiteColor].CGColor;
+            btn.layer.shadowColor = [UIColor blackColor].CGColor;
+            btn.layer.shadowOpacity = 0.55;
+            btn.layer.shadowRadius = 5;
+            btn.layer.shadowOffset = CGSizeMake(0, 2);
+            [btn setTitle:@"MOD" forState:UIControlStateNormal];
+            [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+            btn.titleLabel.font = [UIFont boldSystemFontOfSize:12.0];
+            [btn addTarget:self action:@selector(togglePanel) forControlEvents:UIControlEventTouchUpInside];
+
+            UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
+            [btn addGestureRecognizer:pan];
+
+            UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleButtonLongPress:)];
+            lp.minimumPressDuration = 0.6;
+            [btn addGestureRecognizer:lp];
+
+            self.floatButton = btn;
+            [container addSubview:btn];
+        } else if (self.floatButton.superview != container) {
+            [container addSubview:self.floatButton];
+        }
+
+        if (!self.panelView) {
+            [self buildPanelInContainer:container];
+        } else if (self.panelView.superview != container) {
+            [container addSubview:self.panelView];
+        }
+
+        if (!self.stealthHidden) {
+            self.floatButton.hidden = NO;
+            self.floatButton.alpha = 1.0;
+            if (self.panelVisible) {
+                [container bringSubviewToFront:self.panelView];
+            }
+            [container bringSubviewToFront:self.floatButton];
+        }
+
+        UIEdgeInsets insets = UIEdgeInsetsZero;
+        if (@available(iOS 11.0, *)) {
+            insets = container.safeAreaInsets;
+        }
+        [self clampOverlayFramesToBounds:container.bounds safeArea:insets];
     });
 }
 
@@ -2081,13 +2335,20 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     return b;
 }
 
-- (void)buildPanelInWindow:(UIWindow *)win {
-    CGFloat maxW = win.bounds.size.width - 16;
-    CGFloat maxH = win.bounds.size.height - 20;
+- (void)buildPanelInContainer:(UIView *)win {
+    CGFloat bw = win.bounds.size.width;
+    CGFloat bh = win.bounds.size.height;
+    if (bw < 300.0 || bh < 300.0) {
+        CGRect sb = [UIScreen mainScreen].bounds;
+        bw = sb.size.width;
+        bh = sb.size.height;
+    }
+    CGFloat maxW = bw - 16;
+    CGFloat maxH = bh - 20;
     CGFloat w = MIN(352.0, MAX(310.0, maxW));
     CGFloat h = MIN(504.0, MAX(310.0, maxH));
-    CGFloat x = (win.bounds.size.width - w) * 0.5;
-    CGFloat y = (win.bounds.size.height - h) * 0.5;
+    CGFloat x = (bw - w) * 0.5;
+    CGFloat y = (bh - h) * 0.5;
     if (y < 10) y = 10;
 
     UIView *panel = [[UIView alloc] initWithFrame:CGRectMake(x, y, w, h)];
@@ -2103,7 +2364,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     [panel addSubview:header];
 
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(14, 9, w - 92, 22)];
-    title.text = @"Township 41.1.0 v6.2 国服全效版";
+    title.text = @"Township 41.1.0 v6.3 国服全效版";
     title.textColor = [UIColor whiteColor];
     title.font = [UIFont boldSystemFontOfSize:14.0];
     [header addSubview:title];
@@ -2455,7 +2716,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     toast.textColor = [UIColor colorWithRed:1.0 green:0.86 blue:0.40 alpha:1.0];
     toast.font = [UIFont monospacedSystemFontOfSize:10.5 weight:UIFontWeightMedium];
     toast.textAlignment = NSTextAlignmentCenter;
-    toast.text = @"v6.2 Ready | 41.1.0全效: 99%全速/满级/通行证/全头像框";
+    toast.text = @"v6.3 Ready | 41.1.0独立置顶窗: 99%全速/满级/通行证/全头像框";
     self.toastLabel = toast;
     [panel addSubview:toast];
 
@@ -2858,6 +3119,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     self.floatButton.hidden = YES;
     [self.amountField resignFirstResponder];
     [self.customKeyField resignFirstResponder];
+    [self restoreGameKeyWindowIfNeeded];
 }
 
 - (void)handleButtonLongPress:(UILongPressGestureRecognizer *)lp {
@@ -2870,7 +3132,12 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     if (self.stealthHidden) {
         self.panelVisible = NO;
         self.panelView.hidden = YES;
+        [self restoreGameKeyWindowIfNeeded];
     } else {
+        if (self.overlayWindow) {
+            self.overlayWindow.hidden = NO;
+            self.overlayWindow.windowLevel = UIWindowLevelAlert + 500.0;
+        }
         [self.floatButton.superview bringSubviewToFront:self.floatButton];
         [self showToast:@"已唤出悬浮窗 (长按球或三指轻点可隐藏)"];
     }
@@ -2949,6 +3216,20 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     [self showToast:@"纯护盾模式 (仅留防封与0消耗保护)"];
 }
 
+- (void)textFieldDidBeginEditing:(UITextField *)textField {
+    (void)textField;
+    if (self.overlayWindow && !self.overlayWindow.isKeyWindow) {
+        UIWindow *gw = [self activeKeyWindow];
+        if (gw) self.savedGameKeyWindow = gw;
+        [self.overlayWindow makeKeyWindow];
+    }
+}
+
+- (void)textFieldDidEndEditing:(UITextField *)textField {
+    (void)textField;
+    [self restoreGameKeyWindowIfNeeded];
+}
+
 - (BOOL)textFieldShouldReturn:(UITextField *)textField {
     [textField resignFirstResponder];
     return YES;
@@ -2985,6 +3266,10 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     self.panelVisible = !self.panelVisible;
     self.panelView.hidden = !self.panelVisible;
     if (self.panelVisible) {
+        if (self.overlayWindow) {
+            self.overlayWindow.hidden = NO;
+            self.overlayWindow.windowLevel = UIWindowLevelAlert + 500.0;
+        }
         [self.panelView.superview bringSubviewToFront:self.panelView];
         [self.floatButton.superview bringSubviewToFront:self.floatButton];
         if (self.tabControl.selectedSegmentIndex == 1) [self refreshStatus];
@@ -2992,6 +3277,7 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
     } else {
         [self.amountField resignFirstResponder];
         [self.customKeyField resignFirstResponder];
+        [self restoreGameKeyWindowIfNeeded];
     }
 }
 
@@ -3451,26 +3737,43 @@ static void CMInstallIdentityHooks(NSString *virtualIDFV, NSString *virtualIDFA,
 
 @end
 
+static void CMRequestOverlayFromGameThread(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[CMOverlayController shared] installOverlay];
+    });
+}
+
 __attribute__((constructor))
 static void CoreMetricsInit(void) {
     @autoreleasepool {
-        // 1. Register Game-Thread Tick callback pointer BEFORE main()
-        CMInstallGameThreadHookPtr();
+        @try {
+            // 1. Register Game-Thread Tick callback pointer BEFORE main()
+            CMInstallGameThreadHookPtr();
 
-        // 2. Commit any pending New-Game / Slot-Switch / Clone transaction BEFORE main()
-        //    and install per-slot IDFV, IDFA & GameCenter isolation hooks.
-        [[CMProfileManager shared] bootstrapAndCommitPendingOnLaunch];
+            // 2. Commit any pending New-Game / Slot-Switch / Clone transaction BEFORE main()
+            //    and install per-slot IDFV, IDFA & GameCenter isolation hooks.
+            [[CMProfileManager shared] bootstrapAndCommitPendingOnLaunch];
 
-        // 3. Restore toggle flags from isolated mod_prefs.plist
-        [[CMOverlayController shared] restoreSavedFlags];
+            // 3. Restore toggle flags from isolated mod_prefs.plist
+            [[CMOverlayController shared] restoreSavedFlags];
 
-        // 4. Zero in-memory cheater flags immediately on boot
-        volatile uint8_t *cf = (volatile uint8_t *)(MainImageSlide() + kVA_CheaterFlags);
-        cf[0] = 0; cf[1] = 0; cf[2] = 0;
+            // 4. Zero in-memory cheater flags immediately on boot
+            volatile uint8_t *cf = (volatile uint8_t *)(MainImageSlide() + kVA_CheaterFlags);
+            cf[0] = 0; cf[1] = 0; cf[2] = 0;
+        } @catch (NSException *e) {
+            (void)e;
+        }
+
+        // 5. Register all UIApplication / UIScene / UIWindow lifecycle notifications
+        [[CMOverlayController shared] installLifecycleObservers];
     }
 
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        [[CMOverlayController shared] installOverlay];
-    });
+    // 6. Multi-wave startup triggers (plus 2s watchdog + first game-frame tick backup)
+    const double delays[3] = {1.0, 2.5, 5.0};
+    for (int i = 0; i < 3; i++) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delays[i] * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [[CMOverlayController shared] installOverlay];
+        });
+    }
 }

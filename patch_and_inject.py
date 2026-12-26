@@ -992,6 +992,7 @@ def inject_lc_load_dylib(macho: bytearray, install_name: str) -> None:
 
     filtered = []
     code_sig_blob = None
+    last_dylib_idx = -1
     strip_targets = {install_name} | {f"@rpath/{n}" for n in LEGACY_DYLIB_NAMES}
     for cmd, raw in cmds:
         if cmd in (LC_LOAD_DYLIB, 0x80000018):
@@ -1003,13 +1004,19 @@ def inject_lc_load_dylib(macho: bytearray, install_name: str) -> None:
             code_sig_blob = raw
             continue
         filtered.append(raw)
+        if cmd in (LC_LOAD_DYLIB, 0x80000018):
+            last_dylib_idx = len(filtered) - 1
 
     name_bytes = install_name.encode("utf-8") + b"\x00"
     cmd_size = (24 + len(name_bytes) + 7) & ~7
     dylib_blob = struct.pack("<IIIIII", LC_LOAD_DYLIB, cmd_size, 24, 2, 0x00010000, 0x00010000)
     dylib_blob += name_bytes.ljust(cmd_size - 24, b"\x00")
 
-    filtered.append(dylib_blob)
+    # Place right after existing LC_LOAD_DYLIB list (standard Apple ld64 layout, before LC_RPATH & LC_CODE_SIGNATURE)
+    if last_dylib_idx >= 0:
+        filtered.insert(last_dylib_idx + 1, dylib_blob)
+    else:
+        filtered.append(dylib_blob)
     if code_sig_blob is not None:
         filtered.append(code_sig_blob)
 
@@ -1040,7 +1047,17 @@ def process_ipa(
     with zipfile.ZipFile(ipa_path, "r") as zin, zipfile.ZipFile(
         out_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6
     ) as zout:
-        for info in zin.infolist():
+        in_infos = zin.infolist()
+        existing_dirs = {info.filename for info in in_infos if info.filename.endswith("/")}
+        # Write standard directory entries first for maximum signer compatibility
+        for req_dir in ("Payload/", "Payload/t.app/", "Payload/t.app/Frameworks/"):
+            if req_dir not in existing_dirs:
+                di = zipfile.ZipInfo(req_dir)
+                di.create_system = 3
+                di.external_attr = (0o40755 << 16) | 0x10
+                zout.writestr(di, b"")
+
+        for info in in_infos:
             fn = info.filename
             if "/_CodeSignature/" in fn or "/SC_Info/" in fn or fn.startswith("META-INF/"):
                 continue
@@ -1058,6 +1075,11 @@ def process_ipa(
                 if dylib_name:
                     inject_lc_load_dylib(macho, f"@rpath/{dylib_name}")
                 data = bytes(macho)
+                info.create_system = 3
+                info.external_attr = 0o100755 << 16
+            elif fn.startswith("Payload/t.app/Frameworks/") and fn.endswith((".framework/Usercentrics", ".framework/UsercentricsUI")):
+                info.create_system = 3
+                info.external_attr = 0o100755 << 16
 
             zout.writestr(info, data)
 
